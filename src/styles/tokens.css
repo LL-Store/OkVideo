@@ -1,0 +1,182 @@
+/* ============================================================
+ * 设计令牌（唯一颜色来源）
+ *
+ * 深色是默认主题，与参考截图一致；浅色主题挂在 :root[data-theme='light']。
+ * 「跟随系统」由 JS 解析成 dark / light 后写入 data-theme。
+ * 组件样式里禁止写死颜色，一律用 var(--*)。
+ * ============================================================ */
+
+:root {
+  color-scheme: dark;
+
+  /* ---- 表面 ---- */
+  --app: #1c1c1c;
+  --chrome: #2b2b2b;
+  --chrome-2: #333333;
+  --panel: #313131;
+  --panel-2: #282828;
+  --panel-h: #3b3b3b;
+  --menu: #333333;
+  --menu-border: #4a4a4a;
+  --menu-sep: #454545;
+  --field: #262626;
+  --field-border: #4a4a4a;
+
+  /* ---- 线条 ---- */
+  --line: #1f1f1f;
+  --line-2: #3a3a3a;
+  --line-3: #454545;
+
+  /* ---- 交互 ---- */
+  --hover: #424242;
+  --active: #3f6f9e;
+  --sel: #2c5a86;
+  --accent: #2d8ceb;
+  --accent-strong: #245f96;
+
+  /* ---- 文字 ---- */
+  --text: #d9d9d9;
+  --text-2: #a6a6a6;
+  --text-3: #7c7c7c;
+  --text-strong: #ffffff;
+  --danger: #e05c4b;
+  --success: #3fa86a;
+  --link: #77b8f5;
+
+  /* ---- 时间线 ---- */
+  --timeline: #232323;
+  --ruler: #2a2a2a;
+  --ruler-tick: #555555;
+  --ruler-text: #8d8d8d;
+  --lane: #2c2c2c;
+  --lane-alt: #303030;
+  --lane-header: #2f2f2f;
+  --lane-header-active: #3a3a3a;
+  --playhead: #2d8ceb;
+  --grid-line: rgba(255, 255, 255, 0.06);
+
+  --clip-video: #2f6ea8;
+  --clip-video-edge: #4c93cf;
+  --clip-overlay: #2c8677;
+  --clip-overlay-edge: #45b7a2;
+  --clip-subtitle: #6c56a8;
+  --clip-subtitle-edge: #9781d6;
+  --clip-audio: #3a7f4b;
+  --clip-audio-edge: #5bac6e;
+  --clip-selected: #ffb347;
+  --clip-missing: #8a3a3a;
+
+  /* ---- 预览舞台 ---- */
+  --stage-bg: #111111;
+  --stage-border: #000000;
+
+  /* ---- 弹框 ---- */
+  --dialog: #3a3a3a;
+  --dialog-head: #444444;
+  --dialog-foot: #343434;
+  --dialog-border: #555555;
+  --button: #4a4a4a;
+  --button-hover: #565656;
+  --button-primary: #2d8ceb;
+  --button-primary-hover: #3f9bf1;
+
+  /* ---- 阴影 ---- */
+  --shadow-pop: 0 14px 34px rgba(0, 0, 0, 0.6);
+
+  /* ---- 尺寸 ---- */
+  --menubar-h: 30px;
+  --tabs-h: 34px;
+  --toolbar-h: 42px;
+  --status-h: 26px;
+  --timeline-h: 268px;
+  --lane-h: 52px;
+  --ruler-h: 26px;
+  --track-header-w: 152px;
+  --dock-w: 330px;
+
+  /* ---- 字体 ---- */
+  --font: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue',
+    Arial, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --fz: 12.5px;
+  --fz-sm: 11.5px;
+  --fz-xs: 10.5px;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --app: #e9e9e9;
+  --chrome: #dcdcdc;
+  --chrome-2: #e6e6e6;
+  --panel: #f4f4f4;
+  --panel-2: #ffffff;
+  --panel-h: #e6e6e6;
+  --menu: #fafafa;
+  --menu-border: #c6c6c6;
+  --menu-sep: #e2e2e2;
+  --field: #ffffff;
+  --field-border: #c2c2c2;
+
+  --line: #cccccc;
+  --line-2: #dcdcdc;
+  --line-3: #c8c8c8;
+
+  --hover: #e0e0e0;
+  --active: #cfe4f7;
+  --sel: #c6ddf3;
+  --accent: #1f7fd4;
+  --accent-strong: #175f9f;
+
+  --text: #262626;
+  --text-2: #565656;
+  --text-3: #888888;
+  --text-strong: #101010;
+  --danger: #c14a3a;
+  --success: #2e8951;
+  --link: #1a6cb8;
+
+  --timeline: #dedede;
+  --ruler: #eeeeee;
+  --ruler-tick: #bfbfbf;
+  --ruler-text: #6b6b6b;
+  --lane: #f7f7f7;
+  --lane-alt: #f1f1f1;
+  --lane-header: #efefef;
+  --lane-header-active: #e2e2e2;
+  --playhead: #1f7fd4;
+  --grid-line: rgba(0, 0, 0, 0.07);
+
+  --clip-video: #c9def1;
+  --clip-video-edge: #6aa5d3;
+  --clip-overlay: #c7e9e1;
+  --clip-overlay-edge: #4da897;
+  --clip-subtitle: #ded4f3;
+  --clip-subtitle-edge: #8b74c9;
+  --clip-audio: #d3ecd6;
+  --clip-audio-edge: #5aa46f;
+  --clip-selected: #e79a2b;
+  --clip-missing: #e2b2ad;
+
+  --stage-bg: #f0f0f0;
+  --stage-border: #bbbbbb;
+
+  --dialog: #f7f7f7;
+  --dialog-head: #ececec;
+  --dialog-foot: #efefef;
+  --dialog-border: #c4c4c4;
+  --button: #e4e4e4;
+  --button-hover: #d7d7d7;
+  --button-primary: #1f7fd4;
+  --button-primary-hover: #2f92e8;
+
+  --shadow-pop: 0 14px 34px rgba(0, 0, 0, 0.22);
+}
+
+/* 片段块上的文字在浅色背景里要加深 */
+:root[data-theme='light'] {
+  --clip-text-on: #12354f;
+}
+:root {
+  --clip-text-on: #eef6ff;
+}
