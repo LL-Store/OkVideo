@@ -1,0 +1,50 @@
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--status-h);
+  padding: 0 10px;
+  background: var(--chrome);
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+  overflow: hidden;
+}
+
+.item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sep {
+  width: 1px;
+  height: 12px;
+  background: var(--line-3);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.dotOk {
+  background: var(--success);
+}
+
+.dotBad {
+  background: var(--danger);
+}
+
+.dotIdle {
+  background: var(--clip-selected);
+}
