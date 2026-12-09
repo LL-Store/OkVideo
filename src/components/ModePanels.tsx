@@ -1,24 +1,25 @@
-/** 捕获 / 编辑 / 共享 三个工作区标签。 */
+/** 捕获 / 编辑 / 输出与共享 / 快捷工具 工作区标签。 */
 
 import { useEffect, useRef, useState } from 'react';
 import type { MediaAsset } from '@/types';
-import { useAppStore } from '@/store';
+import { useAppStore, type WorkTab } from '@/store';
 import { projectDuration } from '@/timeline/ops';
 import { runCommand } from '@/commands';
 import { importMediaDialog } from '@/io/actions';
 import { importBrowserFiles, importMediaFiles } from '@/media/library';
-import { ensureDir, isNative, joinPath, pickSavePath, tempRoot, writeBinary } from '@/io/native';
+import { ensureDir, isNative, joinPath, openPrivacySettings, pickSavePath, tempRoot, writeBinary, type PrivacyKind } from '@/io/native';
 import { formatTimecode } from '@/utils/time';
 import { Icon } from './Icons';
 import styles from './ModePanels.module.css';
 
-export type WorkTab = 'capture' | 'edit' | 'share';
+export type { WorkTab };
 
 export function TabStrip({ tab, onChange }: { tab: WorkTab; onChange: (tab: WorkTab) => void }) {
   const tabs: { id: WorkTab; label: string }[] = [
     { id: 'capture', label: '捕获' },
     { id: 'edit', label: '编辑' },
-    { id: 'share', label: '共享' },
+    { id: 'share', label: '输出与共享' },
+    { id: 'tools', label: '快捷工具' },
   ];
 
   return (
@@ -71,13 +72,36 @@ function stamp(): string {
   )}${pad(now.getSeconds())}`;
 }
 
-function mediaErrorMessage(error: unknown): string {
+interface CaptureError {
+  message: string;
+  /** 需要引导到系统设置授权的权限；为空则不显示「打开系统设置」 */
+  setting?: PrivacyKind;
+}
+
+function settingForMode(mode: CaptureMode): PrivacyKind {
+  if (mode === 'audio') return 'microphone';
+  if (mode === 'screen') return 'screen';
+  return 'camera';
+}
+
+function classifyMediaError(error: unknown, mode: CaptureMode): CaptureError {
   const name = (error as { name?: string })?.name ?? '';
-  if (name === 'NotAllowedError') return '权限被拒绝：请在系统设置里允许摄像头 / 屏幕录制权限';
-  if (name === 'NotFoundError') return '没有找到可用的采集设备';
-  if (name === 'NotReadableError') return '设备被其他程序占用，先关闭占用摄像头的应用';
-  if (name === 'NotSupportedError') return '当前环境不支持该采集方式';
-  return (error as Error)?.message ?? '采集失败';
+  const setting = settingForMode(mode);
+  const subject = mode === 'audio' ? '麦克风' : mode === 'screen' ? '屏幕录制' : '摄像头和麦克风';
+  switch (name) {
+    case 'NotAllowedError':
+      return { message: `权限被拒绝：请到系统设置允许本应用使用${subject}`, setting };
+    case 'NotFoundError':
+      return { message: '没有找到可用的采集设备' };
+    case 'NotReadableError':
+      return { message: '设备被其他程序占用，先关闭占用摄像头 / 麦克风的应用' };
+    case 'OverconstrainedError':
+      return { message: '所选设备参数不可用，换一个设备试试' };
+    case 'NotSupportedError':
+      return { message: '当前环境不支持该采集方式' };
+    default:
+      return { message: (error as Error)?.message ?? '采集失败' };
+  }
 }
 
 export function CapturePanel() {
@@ -88,7 +112,7 @@ export function CapturePanel() {
   const [audioDeviceId, setAudioDeviceId] = useState<string>('');
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<CaptureError | null>(null);
   const [saving, setSaving] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
@@ -232,7 +256,7 @@ export function CapturePanel() {
         }
       }
     } catch (err) {
-      setError(`保存录制失败：${(err as Error).message}`);
+      setError({ message: `保存录制失败：${(err as Error).message}` });
     } finally {
       useAppStore.getState().setBusy(null);
       setSaving(false);
@@ -242,11 +266,19 @@ export function CapturePanel() {
   const start = async () => {
     setError(null);
     if (!navigator.mediaDevices) {
-      setError('当前运行环境不支持采集（需要桌面版或支持 WebRTC 的浏览器）');
+      setError(
+        isNative()
+          ? {
+              message:
+                'WebView 未暴露媒体设备：请确认应用已重新打包（含摄像头 / 麦克风权限声明），并在系统设置中允许授权',
+              setting: settingForMode(mode),
+            }
+          : { message: '当前浏览器环境不支持采集，请使用桌面版，或在 HTTPS / localhost 环境下打开' },
+      );
       return;
     }
     if (typeof MediaRecorder === 'undefined') {
-      setError('当前环境不支持 MediaRecorder 录制');
+      setError({ message: '当前环境不支持 MediaRecorder 录制' });
       return;
     }
     try {
@@ -296,7 +328,7 @@ export function CapturePanel() {
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) videoTrack.onended = () => stop();
     } catch (err) {
-      setError(mediaErrorMessage(err));
+      setError(classifyMediaError(err, mode));
       releaseStream();
     }
   };
@@ -420,7 +452,25 @@ export function CapturePanel() {
           <span className={styles.captureElapsed}>{formatTimecode(seconds, 30)}</span>
         </div>
 
-        {error ? <div className={styles.captureError}>{error}</div> : null}
+        {error ? (
+          <div className={styles.captureError}>
+            <span>{error.message}</span>
+            <div className={styles.captureErrorActions}>
+              {error.setting ? (
+                <button
+                  type="button"
+                  className={styles.link}
+                  onClick={() => void openPrivacySettings(error.setting as PrivacyKind)}
+                >
+                  打开系统设置
+                </button>
+              ) : null}
+              <button type="button" className={styles.link} onClick={() => void start()}>
+                重试
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className={styles.captureSide}>
@@ -503,6 +553,39 @@ export function SharePanel() {
             换电脑也能直接打开。
           </p>
         ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function ToolsPanel() {
+  const openDialog = useAppStore((state) => state.openDialog);
+
+  return (
+    <div className={styles.panel}>
+      <div className={styles.card}>
+        <h2>
+          <Icon name="film" size={18} /> 快捷工具
+        </h2>
+        <p className={styles.note}>
+          面向成片之外的批量媒体处理；以下操作不影响当前工程、时间线与素材库。
+        </p>
+        <div className={styles.actions}>
+          <button type="button" className={styles.primary} onClick={() => openDialog('merge')}>
+            <Icon name="film" size={14} /> 合并多文件
+          </button>
+          <button type="button" className={styles.secondary} onClick={() => openDialog('convert')}>
+            <Icon name="export" size={14} /> 转格式
+          </button>
+          <button type="button" className={styles.secondary} onClick={() => openDialog('thumb')}>
+            <Icon name="film" size={14} /> 缩略图网格
+          </button>
+        </div>
+        <ul>
+          <li>合并多文件：按顺序把多个视频首尾拼接成一个成片，可调整顺序。</li>
+          <li>转格式：批量把媒体文件重编码为 MP4 / MOV / MKV / WebM / MP3 / WAV / FLAC。</li>
+          <li>缩略图网格：把每个视频均匀抽帧拼成一张网格预览图（JPG）。</li>
+        </ul>
       </div>
     </div>
   );

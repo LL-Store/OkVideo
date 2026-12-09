@@ -6,9 +6,37 @@ import { projectDuration } from '@/timeline/ops';
 import { ffmpegVersion, isNative } from '@/io/native';
 import { resolveToolchain } from '@/io/tools';
 import { formatTimecode } from '@/utils/time';
+import { readPreviewMeter } from '@/preview/audioGraph';
 import styles from './StatusBar.module.css';
 
 type FfmpegState = 'checking' | 'ok' | 'missing' | 'browser';
+
+/** 实时播放电平条：rAF 读取 WebAudio 混音峰值，归一化后填充 */
+function MeterBar() {
+  const [level, setLevel] = useState(0);
+
+  useEffect(() => {
+    let raf = 0;
+    let last = -1;
+    const tick = () => {
+      const next = Math.round(readPreviewMeter() * 100) / 100;
+      if (next !== last) {
+        last = next;
+        setLevel(next);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const tone = level > 0.85 ? styles.meterHot : level > 0.6 ? styles.meterWarm : styles.meterCool;
+  return (
+    <span className={styles.meter} title="播放电平">
+      <span className={`${styles.meterFill} ${tone}`} style={{ width: `${Math.round(level * 100)}%` }} />
+    </span>
+  );
+}
 
 export function StatusBar() {
   const project = useAppStore((state) => state.project);
@@ -66,6 +94,9 @@ export function StatusBar() {
       </span>
 
       <span className={styles.spacer} />
+
+      <MeterBar />
+      <span className={styles.sep} />
 
       <span className={styles.item} title={ffmpegText}>
         <i

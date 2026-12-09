@@ -7,8 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import styles from './App.module.css';
 import { MenuBar } from './components/MenuBar';
-import { TabStrip, CapturePanel, SharePanel } from './components/ModePanels';
-import type { WorkTab } from './components/ModePanels';
+import { TabStrip, CapturePanel, SharePanel, ToolsPanel } from './components/ModePanels';
 import { PreviewPanel } from './components/PreviewPanel';
 import { MediaLibrary } from './components/MediaLibrary';
 import { OptionsBar } from './components/OptionsBar';
@@ -19,6 +18,7 @@ import { DialogHost } from './components/Dialogs';
 import { applyTheme, projectDuration, useAppStore } from './store';
 import { runCommand } from './commands';
 import { installNativeIntegration, checkAutosaveForRecovery } from './io/actions';
+import { hasShownWelcome, markWelcomeShown } from './io/welcome';
 import { isEditableTarget } from './utils/dom';
 
 const TIMELINE_MIN = 180;
@@ -294,7 +294,8 @@ function useShortcuts() {
 }
 
 export function App() {
-  const [tab, setTab] = useState<WorkTab>('edit');
+  const tab = useAppStore((state) => state.activeTab);
+  const setTab = useAppStore((state) => state.setActiveTab);
   const [timelineHeight, setTimelineHeight] = useState<number | null>(readTimelineHeight);
 
   usePlaybackClock();
@@ -307,6 +308,14 @@ export function App() {
       // 先处理启动参数/双击工程，再检查自动保存，避免恢复弹框被新打开的工程挤掉
       dispose = await installNativeIntegration();
       checkAutosaveForRecovery();
+      // 无启动工程、无恢复快照、未载入素材时，首次启动自动弹出欢迎屏
+      const state = useAppStore.getState();
+      const hasLoaded =
+        Boolean(state.filePath) || state.assets.length > 0 || state.dialog === 'recover';
+      if (!hasLoaded && !hasShownWelcome()) {
+        state.openDialog('welcome');
+        markWelcomeShown();
+      }
     })();
     return () => dispose?.();
   }, []);
@@ -333,6 +342,8 @@ export function App() {
           </>
         ) : tab === 'capture' ? (
           <CapturePanel />
+        ) : tab === 'tools' ? (
+          <ToolsPanel />
         ) : (
           <SharePanel />
         )}

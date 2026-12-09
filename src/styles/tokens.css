@@ -16,6 +16,7 @@
   --panel: #313131;
   --panel-2: #282828;
   --panel-h: #3b3b3b;
+  --panel-soft: rgba(255, 255, 255, 0.04);
   --menu: #333333;
   --menu-border: #4a4a4a;
   --menu-sep: #454545;
@@ -69,6 +70,13 @@
   /* ---- 预览舞台 ---- */
   --stage-bg: #111111;
   --stage-border: #000000;
+  /* 没有画面时的空舞台：不铺纯黑，避免亮色主题里出现一块突兀的黑洞 */
+  --stage-empty: #0d0d0d;
+  --stage-empty-border: #2a2a2a;
+  --stage-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --stage-empty-text: rgba(255, 255, 255, 0.45);
+  --stage-empty-title: rgba(255, 255, 255, 0.62);
+  --stage-empty-hint: rgba(255, 255, 255, 0.38);
 
   /* ---- 弹框 ---- */
   --dialog: #3a3a3a;
@@ -112,6 +120,7 @@
   --panel: #f4f4f4;
   --panel-2: #ffffff;
   --panel-h: #e6e6e6;
+  --panel-soft: rgba(0, 0, 0, 0.04);
   --menu: #fafafa;
   --menu-border: #c6c6c6;
   --menu-sep: #e2e2e2;
@@ -160,6 +169,12 @@
 
   --stage-bg: #f0f0f0;
   --stage-border: #bbbbbb;
+  --stage-empty: #ffffff;
+  --stage-empty-border: #cfcfcf;
+  --stage-shadow: 0 6px 18px rgba(0, 0, 0, 0.10);
+  --stage-empty-text: rgba(0, 0, 0, 0.40);
+  --stage-empty-title: rgba(0, 0, 0, 0.62);
+  --stage-empty-hint: rgba(0, 0, 0, 0.34);
 
   --dialog: #f7f7f7;
   --dialog-head: #ececec;

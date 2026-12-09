@@ -83,6 +83,12 @@
   font-size: var(--fz-sm);
 }
 
-.exportButton:hover {
+.exportButton:hover:not(:disabled) {
   background: var(--button-primary-hover);
+}
+
+.exportButton:disabled {
+  background: var(--panel-2);
+  color: var(--text-3);
+  cursor: default;
 }

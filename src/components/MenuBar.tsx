@@ -1,12 +1,23 @@
 /** 顶部菜单栏：点击展开、悬停切换、Esc / 点击外部关闭。 */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MENUS } from '@/menus';
 import type { MenuEntry, MenuItem, MenuCheck } from '@/menus';
-import { runCommand } from '@/commands';
+import { runCommand, useCommandAvailability } from '@/commands';
 import { useAppStore } from '@/store';
+import { confirmDiscardChanges, openProjectFile } from '@/io/actions';
+import { readRecent, type RecentProject } from '@/io/recent';
 import { Icon, Logo } from './Icons';
+import type { IconName } from './Icons';
 import styles from './MenuBar.module.css';
+
+type ThemeValue = 'dark' | 'light' | 'system';
+
+const THEME_OPTIONS: Array<{ value: ThemeValue; label: string; icon: IconName }> = [
+  { value: 'light', label: '亮色主题', icon: 'sun' },
+  { value: 'dark', label: '暗色主题', icon: 'moon' },
+  { value: 'system', label: '跟随系统', icon: 'monitor' },
+];
 
 function isSeparator(entry: MenuEntry): entry is { separator: true } {
   return 'separator' in entry;
@@ -22,15 +33,22 @@ function isItem(entry: MenuEntry): entry is MenuItem {
 
 export function MenuBar() {
   const [open, setOpen] = useState<string | null>(null);
-  const [left, setLeft] = useState(0);
+  const [anchor, setAnchor] = useState({ left: 0, top: 0 });
   const barRef = useRef<HTMLDivElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const buttonRefs = useRef(new Map<string, HTMLButtonElement>());
 
   const theme = useAppStore((state) => state.settings.theme);
   const snap = useAppStore((state) => state.settings.snap);
   const projectName = useAppStore((state) => state.project.name);
   const modified = useAppStore((state) => state.project.modified);
-  const canUndo = useAppStore((state) => state.past.length > 0);
-  const canRedo = useAppStore((state) => state.future.length > 0);
+  const setTheme = useAppStore((state) => state.setTheme);
+  const availability = useCommandAvailability();
+  const [recent, setRecent] = useState<RecentProject[]>([]);
+
+  useEffect(() => {
+    if (open === '文件') setRecent(readRecent());
+  }, [open]);
 
   const flags: Record<MenuCheck, boolean> = {
     themeDark: theme === 'dark',
@@ -70,6 +88,30 @@ export function MenuBar() {
 
   const current = MENUS.find((menu) => menu.label === open) ?? null;
 
+  // 下拉菜单挂的是 fixed 定位，坐标只在打开那一刻算一次的话，之后窗口缩放、
+  // 工程名变化、工具栏增删把菜单按钮挤走，面板就会留在原位跟按钮脱节。
+  // 这里在打开期间逐帧对齐锚点按钮，同时保证不越过窗口右边缘。
+  useLayoutEffect(() => {
+    if (!open) return;
+    let frame = 0;
+    const sync = () => {
+      const button = buttonRefs.current.get(open);
+      if (button) {
+        const rect = button.getBoundingClientRect();
+        const width = popupRef.current?.offsetWidth ?? 216;
+        const maxLeft = Math.max(8, window.innerWidth - width - 8);
+        const left = Math.min(Math.max(8, rect.left), maxLeft);
+        const top = rect.bottom;
+        setAnchor((prev) =>
+          Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5 ? prev : { left, top },
+        );
+      }
+      frame = window.requestAnimationFrame(sync);
+    };
+    sync();
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
+
   return (
     <div className={styles.bar} ref={barRef}>
       <div className={styles.brand}>
@@ -87,10 +129,12 @@ export function MenuBar() {
             key={menu.label}
             type="button"
             data-menu-button
+            ref={(element) => {
+              if (element) buttonRefs.current.set(menu.label, element);
+              else buttonRefs.current.delete(menu.label);
+            }}
             className={`${styles.menuButton} ${open === menu.label ? styles.menuButtonOpen : ''}`}
-            onPointerDown={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setLeft(rect.left);
+            onPointerDown={() => {
               setOpen((value) => (value === menu.label ? null : menu.label));
             }}
             onPointerEnter={() => {
@@ -102,39 +146,41 @@ export function MenuBar() {
         ))}
       </div>
 
-      <div className={styles.quick}>
-        <button
-          type="button"
-          className={styles.quickButton}
-          title="撤销 (Ctrl+Z)"
-          disabled={!canUndo}
-          onClick={() => runCommand('edit.undo')}
-        >
-          <Icon name="undo" />
-        </button>
-        <button
-          type="button"
-          className={styles.quickButton}
-          title="重做 (Ctrl+Y)"
-          disabled={!canRedo}
-          onClick={() => runCommand('edit.redo')}
-        >
-          <Icon name="redo" />
-        </button>
+      <div className={styles.themeSwitch} role="group" aria-label="界面主题">
+        {THEME_OPTIONS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            className={`${styles.themeButton} ${theme === option.value ? styles.themeButtonActive : ''}`}
+            title={`${option.label}${option.value === 'system' ? '（跟随 Windows）' : ''}`}
+            aria-pressed={theme === option.value}
+            onClick={() => setTheme(option.value)}
+          >
+            <Icon name={option.icon} size={14} />
+          </button>
+        ))}
       </div>
 
       {current ? (
-        <div className={styles.dropdown} data-menu-popup style={{ left }}>
+        <div
+          className={styles.dropdown}
+          data-menu-popup
+          ref={popupRef}
+          style={{ left: anchor.left, top: anchor.top }}
+        >
           {current.entries.map((entry, index) => {
             if (isSeparator(entry)) return <div key={`sep-${index}`} className={styles.sep} />;
             if (isHead(entry)) return <div key={`head-${index}`} className={styles.head}>{entry.head}</div>;
             if (!isItem(entry)) return null;
             const checked = entry.check ? flags[entry.check] : false;
+            const blocked = availability[entry.command];
             return (
               <button
                 key={entry.command}
                 type="button"
-                className={styles.item}
+                className={`${styles.item} ${blocked ? styles.itemDisabled : ''}`}
+                disabled={Boolean(blocked)}
+                title={blocked ?? undefined}
                 onClick={() => {
                   setOpen(null);
                   runCommand(entry.command);
@@ -146,6 +192,32 @@ export function MenuBar() {
               </button>
             );
           })}
+          {current.label === '文件' ? (
+            <>
+              <div className={styles.sep} />
+              {recent.length === 0 ? (
+                <div className={`${styles.item} ${styles.itemDisabled}`}>
+                  <span className={styles.label}>无最近工程</span>
+                </div>
+              ) : (
+                recent.map((entry) => (
+                  <button
+                    key={entry.path}
+                    type="button"
+                    className={styles.item}
+                    title={entry.path}
+                    onClick={() => {
+                      setOpen(null);
+                      if (confirmDiscardChanges()) void openProjectFile(entry.path);
+                    }}
+                  >
+                    <span className={styles.check} />
+                    <span className={styles.label}>{entry.name}</span>
+                  </button>
+                ))
+              )}
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

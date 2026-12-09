@@ -8,6 +8,7 @@
  */
 
 import type { Clip } from '@/types';
+import { peakToLevel } from './levelMeter';
 
 interface AudioChain {
   gain: GainNode;
@@ -23,6 +24,8 @@ interface AudioChain {
 }
 
 let context: AudioContext | null = null;
+let analyser: AnalyserNode | null = null;
+let analyserData: Float32Array<ArrayBuffer> | null = null;
 let installed = false;
 const chains = new WeakMap<HTMLMediaElement, AudioChain>();
 
@@ -30,8 +33,14 @@ function ensureContext(): AudioContext | null {
   if (context) return context;
   try {
     context = new AudioContext();
+    analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    analyserData = new Float32Array(analyser.fftSize);
+    analyser.connect(context.destination);
   } catch {
     context = null;
+    analyser = null;
+    analyserData = null;
   }
   return context;
 }
@@ -84,7 +93,7 @@ function createChain(element: HTMLMediaElement, ctx: AudioContext): AudioChain |
     delay.connect(wet);
     wet.connect(pan);
     wet.connect(delay);
-    pan.connect(ctx.destination);
+    pan.connect(analyser ?? ctx.destination);
 
     const chain = { gain, denoise, low, mid, high, compressor, pre, pan, delay, wet };
     chains.set(element, chain);
@@ -138,4 +147,16 @@ export function syncPreviewAudio(
     void ctx.resume().catch(() => undefined);
   }
   return true;
+}
+
+/** 读取当前混音峰值表显 0…1；无 WebAudio 上下文时返回 0 */
+export function readPreviewMeter(): number {
+  if (!analyser || !analyserData) return 0;
+  analyser.getFloatTimeDomainData(analyserData);
+  let peak = 0;
+  for (let i = 0; i < analyserData.length; i += 1) {
+    const v = Math.abs(analyserData[i]);
+    if (v > peak) peak = v;
+  }
+  return peakToLevel(peak);
 }

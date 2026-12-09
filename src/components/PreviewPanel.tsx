@@ -12,11 +12,23 @@ import { projectDuration } from '@/timeline/ops';
 import { previewFrameAt } from '@/timeline/transitions';
 import { sampleKeyframes } from '@/timeline/keyframes';
 import { sampleVolumeKeyframes } from '@/timeline/volumeKeyframes';
-import { mediaUrl } from '@/io/native';
+import { mediaUrl, isNative } from '@/io/native';
+import { readProxyMap } from '@/io/proxyMap';
+import { findProxyForSource } from '@/export/proxy';
+import { buildCssColorFilter } from '@/media/cssFilter';
+import { resolveText } from '@/media/textLayout';
 import { installPreviewAudio, syncPreviewAudio } from '@/preview/audioGraph';
+import { ScopePanel } from './ScopePanel';
 import { formatTimecode } from '@/utils/time';
 import { Icon } from './Icons';
 import styles from './PreviewPanel.module.css';
+
+/** 预览解码路径：命中已有代理且开关开启时挂低清代理；clip.source 始终存原片，导出仍回链原片。 */
+function previewSource(source: string): string {
+  if (!isNative() || !source) return source;
+  if (!useAppStore.getState().settings.useProxy) return source;
+  return findProxyForSource(source, readProxyMap()) ?? source;
+}
 
 interface StageSize {
   width: number;
@@ -35,6 +47,20 @@ interface LayerProps {
   alpha: number;
   shiftX?: number;
   shiftY?: number;
+  /** 方向擦除遮罩：p 0→1 揭示进度 */
+  mask?: { dir: 'left' | 'right' | 'top' | 'bottom'; p: number };
+  /** 圆形遮罩半径 0..1（相对画面半对角线） */
+  circle?: number;
+  /** 矩形 / 开合遮罩四边收缩比例 0..1 */
+  rect?: { top: number; right: number; bottom: number; left: number };
+  /** 挤压转场单轴缩放比例 0..1 */
+  squeeze?: { sx: number; sy: number };
+  /** 模糊过渡初始强度（px，随进度消退） */
+  blur?: number;
+  /** 灰阶过渡灰度强度 1→0 */
+  gray?: number;
+  /** 对角 / 四角擦除 clip-path polygon 字符串 */
+  poly?: string;
   /** 预览内直接拖拽产生的临时位移（工程像素） */
   dragX?: number;
   dragY?: number;
@@ -111,6 +137,13 @@ function MediaLayer({
   soloMuted,
   shiftX = 0,
   shiftY = 0,
+  mask,
+  circle,
+  rect,
+  squeeze,
+  blur,
+  gray,
+  poly,
   dragX = 0,
   dragY = 0,
   scaleOverride,
@@ -124,19 +157,53 @@ function MediaLayer({
   const displayScale =
     scaleOverride ?? Math.max(0.01, Math.min(3, frameTransform.scale || 1));
   const cropped = crop && (crop.left > 0.001 || crop.right > 0.001 || crop.top > 0.001 || crop.bottom > 0.001);
-  const cropStyle = cropped
-    ? {
-        clipPath: `inset(${crop.top * 100}% ${crop.right * 100}% ${crop.bottom * 100}% ${crop.left * 100}%)`,
-      }
-    : {};
+  const squeezeSx = squeeze ? squeeze.sx : 1;
+  const squeezeSy = squeeze ? squeeze.sy : 1;
+  // 转场方向擦除遮罩：未揭示一侧按进度压入 inset，与裁剪 inset 取四边交集
+  let maskTop = 0;
+  let maskRight = 0;
+  let maskBottom = 0;
+  let maskLeft = 0;
+  if (mask) {
+    const hidden = (1 - Math.min(1, Math.max(0, mask.p))) * 100;
+    if (mask.dir === 'left') maskRight = hidden;
+    else if (mask.dir === 'right') maskLeft = hidden;
+    else if (mask.dir === 'top') maskTop = hidden;
+    else maskBottom = hidden;
+  }
+  const rectTop = rect ? rect.top * 50 : 0;
+  const rectRight = rect ? rect.right * 50 : 0;
+  const rectBottom = rect ? rect.bottom * 50 : 0;
+  const rectLeft = rect ? rect.left * 50 : 0;
+  const insetTop = Math.max(cropped ? crop.top * 100 : 0, maskTop, rectTop);
+  const insetRight = Math.max(cropped ? crop.right * 100 : 0, maskRight, rectRight);
+  const insetBottom = Math.max(cropped ? crop.bottom * 100 : 0, maskBottom, rectBottom);
+  const insetLeft = Math.max(cropped ? crop.left * 100 : 0, maskLeft, rectLeft);
+  const cropStyle =
+    poly !== undefined
+      ? { clipPath: poly }
+      : circle !== undefined
+        ? { clipPath: `circle(${Math.min(1, Math.max(0, circle)) * 50}% at 50% 50%)` }
+        : cropped || mask || rect
+          ? { clipPath: `inset(${insetTop}% ${insetRight}% ${insetBottom}% ${insetLeft}%)` }
+          : {};
   const rotateFit =
     rotation === 90 || rotation === 270
       ? Math.min(1, project.width / project.height, project.height / project.width)
       : 1;
-  const colorFilter = `brightness(${Math.max(0, 1 + clip.filter.brightness)}) contrast(${Math.max(
-    0,
-    1 + clip.filter.contrast,
-  )}) saturate(${Math.max(0, 1 + clip.filter.saturation)})`;
+  const blurPx = Math.max(0, Math.min(20, clip.filter.blur ?? 0));
+  const transitionBlur = Math.max(0, Math.min(20, blur ?? 0));
+  const glow = Math.max(0, Math.min(100, clip.filter.glow ?? 0));
+  const glowRadius = (glow / 100) * 16;
+  const colorParts = buildCssColorFilter(clip.filter).parts;
+  const totalBlur = Math.max(blurPx, transitionBlur);
+  if (totalBlur > 0) colorParts.push(`blur(${totalBlur}px)`);
+  const grayLevel = Math.max(0, Math.min(1, gray ?? 0));
+  if (grayLevel > 0) colorParts.push(`grayscale(${grayLevel})`);
+  if (glow > 0) {
+    colorParts.push(`drop-shadow(0 0 ${glowRadius}px rgba(255,255,255,${(glow / 100) * 0.7}))`);
+  }
+  const colorFilter = colorParts.join(' ');
 
   useEffect(() => {
     syncElement(ref.current, clip, playing, playhead, trackVolume, trackPan, trackMuted, soloMuted);
@@ -145,12 +212,21 @@ function MediaLayer({
   if (clip.kind === 'text') {
     const text = clip.text;
     if (!text) return null;
+    const r = resolveText(text, text.fontSize);
     const animation = text.animation ?? 'none';
     const raw = Math.min(1, Math.max(0, (playhead - clip.start) / 0.35));
     const eased = 1 - (1 - raw) * (1 - raw);
-    const slideX = animation === 'slideLeft' ? -((1 - eased) * project.width * 0.08) : 0;
-    const slideY = animation === 'slideUp' ? (1 - eased) * 4 : 0;
+    const slideX =
+      animation === 'slideLeft'
+        ? -((1 - eased) * project.width * 0.08)
+        : animation === 'slideRight'
+          ? (1 - eased) * project.width * 0.08
+          : 0;
+    const slideY =
+      animation === 'slideUp' ? (1 - eased) * 4 : animation === 'slideDown' ? -(1 - eased) * 4 : 0;
     const enterOpacity = animation === 'fade' ? eased : 1;
+    const useGradient = Boolean(r.gradientFrom && r.gradientTo);
+    const hasShadow = r.shadowBlur > 0 || r.shadowOffsetX !== 0 || r.shadowOffsetY !== 0;
     return (
       <div
         className={styles.textLayer}
@@ -163,20 +239,38 @@ function MediaLayer({
       >
         <div
           style={{
-            fontFamily: text.fontFamily,
-            fontWeight: text.bold ? 700 : 400,
-            fontSize: `${text.fontSize * scale}px`,
-            lineHeight: 1.35,
-            color: text.color,
-            textAlign: text.align,
-            opacity: frameTransform.opacity * alpha * enterOpacity,
-            textShadow: text.outline
-              ? '0 0 4px rgba(0,0,0,0.9), 0 0 2px rgba(0,0,0,0.9)'
-              : 'none',
-            whiteSpace: 'pre-wrap',
+            display: 'inline-block',
+            backgroundColor: r.bgColor || undefined,
+            opacity: r.bgColor ? r.bgOpacity : undefined,
+            padding: r.bgColor ? `${r.bgPaddingY * scale}px ${r.bgPaddingX * scale}px` : undefined,
+            borderRadius: r.bgColor ? r.bgRadius * scale : undefined,
           }}
         >
-          {text.content}
+          <div
+            style={{
+              fontFamily: text.fontFamily,
+              fontWeight: text.bold ? 700 : 400,
+              fontSize: `${text.fontSize * scale}px`,
+              lineHeight: r.lineHeight,
+              letterSpacing: `${r.letterSpacing * scale}px`,
+              color: useGradient ? 'transparent' : text.color,
+              textAlign: text.align,
+              opacity: frameTransform.opacity * alpha * enterOpacity,
+              WebkitTextStroke: text.outline ? `${r.outlineWidth * scale}px ${r.outlineColor}` : undefined,
+              paintOrder: 'stroke fill',
+              textShadow: hasShadow
+                ? `${r.shadowOffsetX * scale}px ${r.shadowOffsetY * scale}px ${r.shadowBlur * scale}px ${r.shadowColor}`
+                : 'none',
+              backgroundImage: useGradient
+                ? `linear-gradient(${r.gradientAngle}deg, ${r.gradientFrom}, ${r.gradientTo})`
+                : undefined,
+              WebkitBackgroundClip: useGradient ? 'text' : undefined,
+              backgroundClip: useGradient ? 'text' : undefined,
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {text.content}
+          </div>
         </div>
       </div>
     );
@@ -206,6 +300,11 @@ function MediaLayer({
     );
   }
 
+  // 调整图层自身不渲染实体画面，调色在导出时合并到下层片段
+  if (clip.kind === 'adjust') {
+    return null;
+  }
+
   if (clip.kind === 'image') {
     return (
       <div className={styles.fillLayer}>
@@ -220,8 +319,8 @@ function MediaLayer({
             }%, ${
               ((frameTransform.y + dragY) / project.height) * 100
             }%) rotate(${rotation}deg) scale(${displayScale * rotateFit}) scaleX(${
-              flipH ? -1 : 1
-            }) scaleY(${flipV ? -1 : 1})`,
+              (flipH ? -1 : 1) * squeezeSx
+            }) scaleY(${(flipV ? -1 : 1) * squeezeSy})`,
             ...cropStyle,
           }}
           alt={clip.name}
@@ -235,11 +334,12 @@ function MediaLayer({
   return (
     <video
       ref={ref as React.RefObject<HTMLVideoElement>}
-      src={mediaUrl(clip.source)}
+      src={mediaUrl(previewSource(clip.source))}
       className={overlay ? styles.overlayMedia : styles.media}
       style={{
         opacity: frameTransform.opacity * alpha,
         filter: colorFilter,
+        mixBlendMode: clip.blend && clip.blend !== 'normal' ? clip.blend : 'normal',
         width: overlay ? `${displayScale * 100}%` : '100%',
         height: overlay ? `${displayScale * 100}%` : '100%',
         left: overlay ? `${50 + ((frameTransform.x + dragX) / project.width) * 100}%` : 0,
@@ -248,7 +348,7 @@ function MediaLayer({
           overlay ? '' : `translate(${((frameTransform.x + dragX) / project.width) * 100}%, ${
             ((frameTransform.y + dragY) / project.height) * 100
           }%) `
-        }rotate(${rotation}deg) scale(${(overlay ? rotateFit : displayScale * rotateFit)}) scaleX(${flipH ? -1 : 1}) scaleY(${flipV ? -1 : 1})`,
+        }rotate(${rotation}deg) scale(${(overlay ? rotateFit : displayScale * rotateFit)}) scaleX(${(flipH ? -1 : 1) * squeezeSx}) scaleY(${(flipV ? -1 : 1) * squeezeSy})`,
         transformOrigin: overlay ? 'center center' : '50% 50%',
         objectFit: 'contain',
         ...cropStyle,
@@ -264,6 +364,9 @@ export function PreviewPanel() {
   const playhead = useAppStore((state) => state.playhead);
   const playing = useAppStore((state) => state.playing);
   const selection = useAppStore((state) => state.selection);
+  const showSafeFrame = useAppStore((state) => state.settings.showSafeFrame);
+  const showGrid = useAppStore((state) => state.settings.showGrid);
+  const showScope = useAppStore((state) => state.settings.showScope);
   const togglePlay = useAppStore((state) => state.togglePlay);
   const setPlayhead = useAppStore((state) => state.setPlayhead);
 
@@ -444,7 +547,14 @@ export function PreviewPanel() {
   const frame = previewFrameAt(project, playhead);
   const layers = frame.layers;
   const soloActive = project.tracks.some((track) => track.enabled && track.solo);
-  const hasVisual = layers.some((layer) => layer.clip.kind !== 'audio' && layer.alpha > 0.01);
+  const hasVisual = layers.some(
+    (layer) => layer.clip.kind !== 'audio' && layer.clip.kind !== 'adjust' && layer.alpha > 0.01,
+  );
+  // 整个工程里一个画面片段都没有才算「空舞台」。不能用 hasVisual 判断，
+  // 否则播放头落在片段之间的空隙时，舞台会在白底和黑底之间来回闪。
+  const emptyProject = !project.tracks.some((track) =>
+    track.clips.some((clip) => clip.kind !== 'audio' && clip.kind !== 'adjust'),
+  );
   const missingCount = project.tracks.reduce(
     (sum, track) => sum + track.clips.filter((clip) => clip.missing).length,
     0,
@@ -510,7 +620,12 @@ export function PreviewPanel() {
   const beginPreviewDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || stage.width <= 0 || stage.height <= 0) return;
     const visual = layers.filter(
-      (layer) => layer.alpha > 0.01 && !layer.clip.missing && layer.clip.kind !== 'audio' && layer.clip.kind !== 'color',
+      (layer) =>
+        layer.alpha > 0.01 &&
+        !layer.clip.missing &&
+        layer.clip.kind !== 'audio' &&
+        layer.clip.kind !== 'color' &&
+        layer.clip.kind !== 'adjust',
     );
     if (!visual.length) return;
     const state = useAppStore.getState();
@@ -539,8 +654,8 @@ export function PreviewPanel() {
       <div className={styles.stageHost} ref={hostRef}>
         <div
           className={`${styles.stage} ${hasVisual ? styles.stageDraggable : ''} ${
-            dragOffset ? styles.stageDragging : ''
-          }`}
+            emptyProject ? styles.stageEmpty : ''
+          } ${dragOffset ? styles.stageDragging : ''}`}
           style={{ width: stage.width, height: stage.height }}
           onPointerDown={beginPreviewDrag}
           onClick={() => {
@@ -551,7 +666,7 @@ export function PreviewPanel() {
             if (!playing) togglePlay();
           }}
         >
-          {layers.map(({ track, clip, alpha, shiftX, shiftY }) => (
+          {layers.map(({ track, clip, alpha, shiftX, shiftY, mask, circle, rect, squeeze, blur, gray, poly }) => (
             <MediaLayer
               key={clip.id}
               clip={clip}
@@ -563,6 +678,13 @@ export function PreviewPanel() {
               alpha={alpha}
               shiftX={shiftX}
               shiftY={shiftY}
+              mask={mask}
+              circle={circle}
+              rect={rect}
+              squeeze={squeeze}
+              blur={blur}
+              gray={gray}
+              poly={poly}
               dragX={
                 resizeOffset?.clipId === clip.id && pipTransform
                   ? resizeOffset.x - pipTransform.x
@@ -584,6 +706,15 @@ export function PreviewPanel() {
               soloMuted={soloActive && !track.solo}
             />
           ))}
+          {showGrid ? (
+            <div className={styles.overlayGrid} aria-hidden>
+              <span className={styles.gridV} style={{ left: '33.333%' }} />
+              <span className={styles.gridV} style={{ left: '66.667%' }} />
+              <span className={styles.gridH} style={{ top: '33.333%' }} />
+              <span className={styles.gridH} style={{ top: '66.667%' }} />
+            </div>
+          ) : null}
+          {showSafeFrame ? <div className={styles.safeFrame} aria-hidden /> : null}
           {frame.veil ? (
             <div
               className={styles.veil}
@@ -609,13 +740,13 @@ export function PreviewPanel() {
               />
             </div>
           ) : null}
-          {hasVisual ? null : (
+          {emptyProject ? (
             <div className={styles.empty}>
               <Icon name="film" size={30} />
               <span className={styles.emptyTitle}>把素材拖到下方轨道开始编辑</span>
               <span className={styles.emptyHint}>也可以双击素材库里的条目快速添加</span>
             </div>
-          )}
+          ) : null}
           {playing || !hasVisual ? null : (
             <div className={styles.playHint}>
               <Icon name="play" size={26} />
@@ -628,12 +759,19 @@ export function PreviewPanel() {
             {project.width} × {project.height} · {project.fps} fps
           </span>
           {missingCount > 0 ? (
-            <span className={styles.missing}>
-              <Icon name="warn" size={12} /> {missingCount} 个片段缺少素材
-            </span>
+            <button
+              type="button"
+              className={styles.missing}
+              title="点击重新链接缺失素材"
+              onClick={() => useAppStore.getState().openDialog('relink')}
+            >
+              <Icon name="warn" size={12} /> {missingCount} 个片段缺少素材，点击重连
+            </button>
           ) : null}
         </div>
       </div>
+
+      {showScope ? <ScopePanel hostRef={hostRef} /> : null}
 
       <div className={styles.transport}>
         <button

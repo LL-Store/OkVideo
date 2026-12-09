@@ -206,6 +206,182 @@
   text-decoration: underline;
 }
 
+/* ---- 关于弹框 ---- */
+
+.about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.welcomeBrand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.welcomeHero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0 18px;
+}
+
+.welcomeLogo {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  background: rgba(226, 121, 30, 0.14);
+  border: 1px solid rgba(226, 121, 30, 0.28);
+}
+
+.welcomeTitle {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: var(--text-strong);
+}
+
+.welcomeSub {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.welcomeActions {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.welcomePrimary {
+  flex: 1;
+  height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 8px;
+  background: var(--button-primary);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.welcomePrimary:hover {
+  background: var(--button-primary-hover);
+}
+
+.welcomeSecondary {
+  flex: 1;
+  height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 8px;
+  background: var(--button);
+  color: var(--text);
+  font-size: 15px;
+  border: 1px solid var(--field-border);
+}
+
+.welcomeSecondary:hover {
+  background: var(--button-hover);
+}
+
+.welcomeRecent {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.welcomeRecentLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.3px;
+}
+
+.aboutBrand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  align-self: stretch;
+}
+
+.aboutLogo {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: rgba(226, 121, 30, 0.14);
+  border: 1px solid rgba(226, 121, 30, 0.28);
+  flex: none;
+}
+
+.aboutBrandText {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.aboutName {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-strong);
+  letter-spacing: 0.2px;
+}
+
+.aboutBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid var(--line-2);
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.aboutDesc {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fz-sm);
+  line-height: 1.7;
+  text-align: center;
+}
+
+.aboutMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fz-xs);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.aboutMetaLabel {
+  color: var(--text-3);
+}
+
+.aboutLegal {
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-2);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+  align-self: stretch;
+}
+
 .listRow {
   display: flex;
   align-items: center;
@@ -452,6 +628,13 @@
   opacity: 0.35;
 }
 
+.curveBaseLine {
+  stroke: var(--text-dim);
+  stroke-width: 0.8;
+  stroke-dasharray: 3 3;
+  opacity: 0.6;
+}
+
 .curveDiagonal {
   stroke: var(--text-dim);
   stroke-width: 0.8;
@@ -463,6 +646,23 @@
   fill: none;
   stroke-width: 1.6;
   stroke-linejoin: round;
+}
+
+.curveLineOverlay {
+  fill: none;
+  stroke-width: 1;
+  stroke-linejoin: round;
+  stroke-dasharray: 3 3;
+}
+
+.curveOverlayToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fz-xs);
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .curveHandle {
@@ -618,8 +818,8 @@
 }
 
 .keyframeRemove:hover {
-  background: rgba(255, 80, 80, 0.18);
-  color: #ff6b6b;
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 
 .subtitleDialog {
@@ -829,4 +1029,69 @@
 .subtitleStatus {
   color: var(--accent);
   font-size: var(--fz-xs);
+}
+
+.keyframeCurveHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 合并多文件弹框 */
+.mergeRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--line-3);
+  font-size: var(--fz-sm);
+}
+
+.mergeOrder {
+  flex: none;
+  width: 20px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
+.mergeName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mergeActions {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+
+.mergeIconBtn {
+  height: 24px;
+  width: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: var(--button);
+  color: var(--text-2);
+}
+
+.mergeIconBtn:hover:not(:disabled) {
+  background: var(--button-hover);
+  color: var(--text);
+}
+
+.mergeIconBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.mergePath {
+  margin-top: 6px;
+  word-break: break-all;
 }
