@@ -491,3 +491,59 @@ export function canAcceptTransition(track: Track, clip: Clip): boolean {
   if (clip.kind === 'text') return false;
   return previousAdjacentClip(track, clip) !== null;
 }
+
+export interface ThumbLayerStyle {
+  opacity: number;
+  clipPath?: string;
+  transform?: string;
+}
+
+/**
+ * 面板转场卡片示意：按进度 p(0..1) 计算「新画面」层的遮罩 / 位移 / 缩放，
+ * 方向参数与播放器预览同源，仅用于缩略图循环演示。
+ */
+export function thumbLayer(kind: TransitionKind, p: number): ThumbLayerStyle {
+  const t = Math.min(1, Math.max(0, p));
+  const mask = wipeMask(kind, t);
+  const circle = circleRadius(kind, t);
+  const rect = rectMask(kind, t);
+  const push = pushShift(kind, t);
+  const squeeze = squeezeScale(kind, t) ?? zoomScale(kind, t);
+  const poly = diagPolygon(kind, t);
+
+  // 滑动转场：新画面从画外滑入
+  if (isSlideTransition(kind)) {
+    const sx =
+      kind === 'slideLeft' || kind === 'smoothLeft' ? -(1 - t)
+      : kind === 'slideRight' || kind === 'smoothRight' ? 1 - t : 0;
+    const sy =
+      kind === 'slideUp' || kind === 'smoothUp' ? -(1 - t)
+      : kind === 'slideDown' || kind === 'smoothDown' ? 1 - t : 0;
+    return { opacity: 1, transform: `translate(${sx * 100}%, ${sy * 100}%)` };
+  }
+
+  const style: ThumbLayerStyle = { opacity: fadeAlpha(kind, t) };
+
+  if (poly !== null) {
+    style.clipPath = poly;
+  } else if (circle !== null) {
+    style.clipPath = `circle(${circle * 50}% at 50% 50%)`;
+  } else if (mask) {
+    const hidden = (1 - t) * 100;
+    const top = mask.dir === 'top' ? hidden : 0;
+    const right = mask.dir === 'left' ? hidden : 0;
+    const bottom = mask.dir === 'bottom' ? hidden : 0;
+    const left = mask.dir === 'right' ? hidden : 0;
+    style.clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
+  } else if (rect) {
+    style.clipPath = `inset(${rect.top * 50}% ${rect.right * 50}% ${rect.bottom * 50}% ${rect.left * 50}%)`;
+  }
+
+  if (push) {
+    style.transform = `translate(${push.shiftX * 100}%, ${push.shiftY * 100}%)`;
+  } else if (squeeze) {
+    style.transform = `scale(${squeeze.sx}, ${squeeze.sy})`;
+  }
+
+  return style;
+}

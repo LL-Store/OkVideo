@@ -27,7 +27,7 @@ import {
   type Group,
 } from '@/io/groups';
 import { snapPixelTolerance, snapStart, trackJunctions, trackReferences } from '@/timeline/ops';
-import { TRANSITION_OPTIONS } from '@/timeline/transitions';
+import { TRANSITION_OPTIONS, thumbLayer } from '@/timeline/transitions';
 import { formatDuration } from '@/utils/time';
 import { Icon } from './Icons';
 import styles from './MediaLibrary.module.css';
@@ -51,6 +51,37 @@ const KIND_ICON: Record<MediaAsset['kind'], 'film' | 'music' | 'image' | 'layers
   image: 'image',
   color: 'layers',
 };
+
+/** 转场卡片循环示意：旧画面(蓝) + 新画面(紫)，按进度演示转场方向 / 形态 */
+function TransitionThumb({ kind }: { kind: TransitionKind }) {
+  const [p, setP] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
+    const timer = window.setInterval(() => {
+      const phase = (Date.now() % 2400) / 2400;
+      setP(phase < 0.5 ? phase * 2 : (1 - phase) * 2);
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const layer = thumbLayer(kind, p);
+  const veil =
+    kind === 'black'
+      ? { color: '#101010', alpha: Math.sin(Math.PI * p) }
+      : kind === 'white'
+        ? { color: '#f4f4f4', alpha: Math.sin(Math.PI * p) * 0.9 }
+        : null;
+
+  return (
+    <div className={styles.transitionThumb}>
+      <span className={styles.transA} />
+      <span className={styles.transB} style={layer} />
+      {veil ? (
+        <span className={styles.transMask} style={{ background: veil.color, opacity: veil.alpha }} />
+      ) : null}
+    </div>
+  );
+}
 
 type DragPayload =
   | { type: 'asset'; asset: MediaAsset }
@@ -226,7 +257,7 @@ export function MediaLibrary() {
 
       if (drag.payload.type === 'transition') {
         if (track.type !== 'video' && track.type !== 'overlay') {
-          state.setNotice('转场只能放在视频轨的片段拼接处');
+          state.setNotice('转场只能放在视频轨或叠加轨的片段拼接处');
           return;
         }
         // 落点换算成像素，吸附到最近的拼接点（18px 以内）
@@ -240,7 +271,7 @@ export function MediaLibrary() {
           null,
         );
         if (!target) {
-          state.setNotice('把转场拖到两个相连视频的拼接点上');
+          state.setNotice('把转场拖到两个相连片段的拼接点上');
           return;
         }
         state.setTransition(target.id, drag.payload.kind);
@@ -809,15 +840,7 @@ export function MediaLibrary() {
               }
               title={`${item.name}：${item.hint}\n拖到视频轨上两个相邻片段的拼接点`}
             >
-              <div
-                className={`${styles.transitionThumb} ${styles[`transition_${item.kind}`] ?? ''}`}
-              >
-                <span className={styles.transA} />
-                <span className={styles.transB} />
-                {item.kind === 'black' || item.kind === 'white' ? (
-                  <span className={styles.transMask} />
-                ) : null}
-              </div>
+              <TransitionThumb kind={item.kind} />
 
               <div className={styles.name}>{item.name}</div>
               <div className={styles.transitionHint}>{item.hint}</div>
@@ -1009,9 +1032,7 @@ export function MediaLibrary() {
               <Icon name={KIND_ICON[ghost.payload.asset.kind]} size={18} />
             )
           ) : (
-            <span
-              className={`${styles.ghostTransition} ${styles[`transition_${ghost.payload.kind}`] ?? ''}`}
-            />
+            <span className={styles.ghostTransition} />
           )}
           <span>{ghost.payload.type === 'asset' ? ghost.payload.asset.name : ghost.payload.name}</span>
           <em>
