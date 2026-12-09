@@ -5,7 +5,7 @@ import type { MediaAsset, TransitionKind } from '@/types';
 import { useAppStore } from '@/store';
 import { createColorAsset } from '@/io/okvideo';
 import { importBrowserMedia, importMediaDialog } from '@/io/actions';
-import { isNative, cacheRoot, ensureDir, joinPath, mediaUrl } from '@/io/native';
+import { isNative, cacheRoot, ensureDir, joinPath } from '@/io/native';
 import { splitAudioFromAsset } from '@/media/splitAudio';
 import { measureLoudness } from '@/media/loudnessMedia';
 import type { LoudnessReading } from '@/media/loudness';
@@ -13,9 +13,6 @@ import { readLoudness, setLoudness as persistLoudness } from '@/io/loudness';
 import { proxyMedia } from '@/export/proxyMedia';
 import { readProxyMap, setProxyEntry, type ProxyMap } from '@/io/proxyMap';
 import { clearMediaCaches } from '@/io/cacheCleanup';
-import { clearClipStripCache } from './TimelinePanel';
-import { renderFrameStrip } from '@/media/frameStripMedia';
-import { stripIntervalMs } from '@/media/frameStrip';
 import { readFavorites, toggleFavorite } from '@/io/favorites';
 import { readNotes, getNote, setNote } from '@/io/notes';
 import {
@@ -98,10 +95,6 @@ export function MediaLibrary() {
   const [loudnessBusy, setLoudnessBusy] = useState<string | null>(null);
   const [proxyMap, setProxyMapState] = useState<ProxyMap>(() => readProxyMap());
   const [proxyBusy, setProxyBusy] = useState<string | null>(null);
-  const [strips, setStrips] = useState<Record<string, string[]>>({});
-  const [stripBusy, setStripBusy] = useState<string | null>(null);
-  const [hoveredCard, setHoveredCard] = useState<string | null>(null);
-  const [frameIndex, setFrameIndex] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<Group[]>(() => readGroups());
   const [assignments, setAssignments] = useState<Record<string, string>>(() => readAssignments());
   const [activeGroup, setActiveGroup] = useState<string>('all');
@@ -558,59 +551,19 @@ export function MediaLibrary() {
     void generateProxyBatch([asset]);
   };
 
-  /** 悬停视频卡片：按需生成底部帧条缩略图序列，失败保留单帧缩略图 */
-  /** 悬停卡片时按帧位轮播缩略图，模拟动态预览；离开或帧不足两帧时停止 */
-  useEffect(() => {
-    if (!hoveredCard) return;
-    const frames = strips[hoveredCard];
-    if (!frames || frames.length < 2) return;
-    const asset = assets.find((item) => item.id === hoveredCard);
-    const interval = stripIntervalMs(asset?.duration ?? 0, frames.length);
-    const timer = window.setInterval(() => {
-      setFrameIndex((prev) => {
-        const cur = prev[hoveredCard] ?? 0;
-        return { ...prev, [hoveredCard]: (cur + 1) % frames.length };
-      });
-    }, interval);
-    return () => window.clearInterval(timer);
-  }, [hoveredCard, strips, assets]);
-
-  const ensureStrip = async (asset: MediaAsset) => {
-    if (!isNative() || asset.kind !== 'video') return;
-    if (strips[asset.id] || stripBusy === asset.id) return;
-    setStripBusy(asset.id);
-    try {
-      const outDir = joinPath(await cacheRoot(), 'strips');
-      await ensureDir(outDir);
-      const report = await renderFrameStrip(asset.path, outDir, {
-        duration: asset.duration,
-        count: 6,
-        width: 80,
-      });
-      const frames = report.frames.filter((frame) => frame.ok).map((frame) => mediaUrl(frame.output));
-      if (frames.length > 0) setStrips((prev) => ({ ...prev, [asset.id]: frames }));
-    } catch {
-      // 帧条生成失败不影响卡片，保留单帧缩略图
-    } finally {
-      setStripBusy(null);
-    }
-  };
-
-  /** 清理代理与帧条落盘缓存，重置内存侧缓存；不影响原素材与工程 */
+  /** 清理代理落盘缓存，重置内存侧缓存；不影响原素材与工程 */
   const clearCaches = async () => {
     if (!isNative()) {
       useAppStore.getState().setNotice('浏览器预览模式不支持清理缓存');
       return;
     }
-    if (!window.confirm('将删除已生成的代理文件与帧条缩略图，原素材与工程不受影响。是否继续？')) return;
+    if (!window.confirm('将删除已生成的代理文件，原素材与工程不受影响。是否继续？')) return;
     setProxyBusy('__clear__');
     useAppStore.getState().setBusy('正在清理缓存…');
     try {
       await clearMediaCaches();
       setProxyMapState({});
-      setStrips({});
-      clearClipStripCache();
-      useAppStore.getState().setNotice('代理与帧条缓存已清理');
+      useAppStore.getState().setNotice('代理缓存已清理');
     } catch (error) {
       useAppStore.getState().setNotice(`缓存清理失败：${(error as Error).message}`);
     } finally {
@@ -722,7 +675,7 @@ export function MediaLibrary() {
               <button
                 type="button"
                 className={`${styles.filter} ${styles.filterBtn}`}
-                title="清理已生成的代理文件与帧条缩略图"
+                title="清理已生成的代理文件"
                 disabled={proxyBusy !== null}
                 onClick={() => void clearCaches()}
               >
@@ -791,11 +744,6 @@ export function MediaLibrary() {
                   onPointerDown={(event) => beginDrag(event, { type: 'asset', asset })}
                   onClick={() => selectAssets([asset.id])}
                   onDoubleClick={() => appendToTimeline(asset)}
-                  onMouseEnter={() => {
-                    setHoveredCard(asset.id);
-                    void ensureStrip(asset);
-                  }}
-                  onMouseLeave={() => setHoveredCard(null)}
                   onContextMenu={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -804,40 +752,14 @@ export function MediaLibrary() {
                   title={`${asset.name}\n双击添加到当前轨道，或拖到时间线轨道上；右键可添加为画中画、分离音频`}
                 >
                   <div className={styles.thumb}>
-                    {(() => {
-                      const hoverFrames = hoveredCard === asset.id ? strips[asset.id] : undefined;
-                      const previewFrame =
-                        hoverFrames && hoverFrames.length > 0
-                          ? hoverFrames[(frameIndex[asset.id] ?? 0) % hoverFrames.length]
-                          : null;
-                      const imgSrc = previewFrame ?? asset.thumb;
-                      return imgSrc ? (
-                        <img src={imgSrc} alt={asset.name} draggable={false} />
-                      ) : (
-                        <Icon name={KIND_ICON[asset.kind]} size={22} />
-                      );
-                    })()}
+                    {asset.thumb ? (
+                      <img src={asset.thumb} alt={asset.name} draggable={false} />
+                    ) : (
+                      <Icon name={KIND_ICON[asset.kind]} size={22} />
+                    )}
                     <span className={styles.kindBadge}>
                       <Icon name={KIND_ICON[asset.kind]} size={11} />
                     </span>
-                    {strips[asset.id] ? (
-                      <div className={styles.stripBar}>
-                        {strips[asset.id].map((frameUrl, index) => (
-                          <img
-                            key={index}
-                            src={frameUrl}
-                            alt=""
-                            draggable={false}
-                            className={
-                              hoveredCard === asset.id &&
-                              (frameIndex[asset.id] ?? 0) % strips[asset.id].length === index
-                                ? styles.stripFrameActive
-                                : undefined
-                            }
-                          />
-                        ))}
-                      </div>
-                    ) : null}
                     {asset.duration > 0 ? (
                       <span className={styles.durationBadge}>{formatDuration(asset.duration)}</span>
                     ) : null}

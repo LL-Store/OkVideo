@@ -68,23 +68,14 @@ function loadMediaMetadata(
   });
 }
 
-/** 用 canvas 生成缩略图；视频取 10% 处的一帧 */
-async function makeThumbnail(
+/** 浏览器降级：用 <video> seek 到中点帧，canvas 截图；帧未就绪或失败返回 null（由 UI 回退类型图标） */
+function seekVideoThumbnail(
   path: string,
-  kind: MediaAsset['kind'],
   width: number,
   height: number,
 ): Promise<string | null> {
   const maxWidth = 192;
   const maxHeight = 108;
-
-  if (kind === 'image') {
-    // 图片直接引用可访问 URL：asset 协议图片经 canvas 绘制后会污染画布，
-    // toDataURL 无法导出，故缩略图交由 <img> 直显，object-fit 控制裁切。
-    return mediaUrl(path);
-  }
-
-  if (kind !== 'video') return null;
 
   return new Promise((resolve) => {
     const video = document.createElement('video');
@@ -100,6 +91,11 @@ async function makeThumbnail(
     const finish = () => {
       if (done) return;
       done = true;
+      if (!video.videoWidth || !video.videoHeight) {
+        resolve(null);
+        video.removeAttribute('src');
+        return;
+      }
       try {
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -118,12 +114,25 @@ async function makeThumbnail(
     };
 
     video.muted = true;
+    video.playsInline = true;
     video.preload = 'auto';
     video.src = mediaUrl(path);
+
+    const hasRvfc = typeof video.requestVideoFrameCallback === 'function';
     video.onloadedmetadata = () => {
-      video.currentTime = Math.min(Math.max(0.1, video.duration * 0.1), Math.max(0.1, video.duration - 0.1));
+      const target = Math.min(Math.max(0.1, video.duration * 0.5), Math.max(0.1, video.duration - 0.1));
+      video.currentTime = target;
     };
-    video.onseeked = finish;
+    const onFrame = () => {
+      if (!done) finish();
+    };
+    if (hasRvfc) {
+      video.requestVideoFrameCallback(onFrame);
+    }
+    video.onseeked = () => {
+      // 支持 rVFC 时等帧上屏回调；否则直接以 seeked 为准
+      if (!hasRvfc) finish();
+    };
     video.onerror = () => {
       done = true;
       resolve(null);
@@ -132,6 +141,27 @@ async function makeThumbnail(
       if (!done) finish();
     }, 4000);
   });
+}
+
+/**
+ * 生成素材缩略图；视频默认取中点（50% 进度）一帧。
+ * 统一用 <video> seek 中点帧 canvas 截图；帧未就绪或失败返回 null（由 UI 回退类型图标）。
+ */
+async function makeThumbnail(
+  path: string,
+  kind: MediaAsset['kind'],
+  width: number,
+  height: number,
+): Promise<string | null> {
+  if (kind === 'image') {
+    // 图片直接引用可访问 URL：asset 协议图片经 canvas 绘制后会污染画布，
+    // toDataURL 无法导出，故缩略图交由 <img> 直显，object-fit 控制裁切。
+    return mediaUrl(path);
+  }
+
+  if (kind !== 'video') return null;
+
+  return seekVideoThumbnail(path, width, height);
 }
 
 interface ProbeResult {

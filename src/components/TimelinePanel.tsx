@@ -17,9 +17,6 @@ import { TRANSITION_OPTIONS, clampTransitionDuration, transitionName } from '@/t
 import { formatTimecode } from '@/utils/time';
 import { Icon } from './Icons';
 import { loadWaveform } from '@/media/waveform';
-import { renderFrameStrip } from '@/media/frameStripMedia';
-import { clampFrameCount } from '@/media/frameStrip';
-import { isNative, cacheRoot, ensureDir, joinPath, mediaUrl } from '@/io/native';
 import { replaceSelectedClip, freezeSelectedFrame, insertStillFrame } from '@/io/actions';
 import styles from './TimelinePanel.module.css';
 
@@ -115,70 +112,6 @@ function Waveform({
       className={styles.waveform}
       style={{ width: `${Math.max(2, Math.round(width))}px`, height: 20 }}
     />
-  );
-}
-
-/** 时间线视频片段帧条：按片段可见宽度估帧数，在素材入出点区间抽帧，模块级缓存复用 */
-const clipStripCache = new Map<string, string[]>();
-
-/** 清空时间线片段帧条内存缓存（缓存目录被清理后调用） */
-export function clearClipStripCache(): void {
-  clipStripCache.clear();
-}
-
-function ClipStrip({
-  source,
-  inPoint,
-  outPoint,
-  width,
-}: {
-  source: string;
-  inPoint: number;
-  outPoint: number;
-  width: number;
-}) {
-  const cacheKey = `${source}#${inPoint}#${outPoint}`;
-  const [frames, setFrames] = useState<string[]>(() => clipStripCache.get(cacheKey) ?? []);
-
-  useEffect(() => {
-    let disposed = false;
-    if (clipStripCache.has(cacheKey)) {
-      setFrames(clipStripCache.get(cacheKey) ?? []);
-      return undefined;
-    }
-    if (!isNative() || !source || width < 90) return undefined;
-    void (async () => {
-      try {
-        const outDir = joinPath(await cacheRoot(), 'strips');
-        await ensureDir(outDir);
-        const count = clampFrameCount(Math.max(2, Math.round(width / 30)));
-        const report = await renderFrameStrip(source, outDir, {
-          start: inPoint,
-          end: outPoint,
-          duration: Math.max(0, outPoint - inPoint),
-          count,
-          width: 96,
-        });
-        const urls = report.frames.filter((frame) => frame.ok).map((frame) => mediaUrl(frame.output));
-        if (disposed || urls.length === 0) return;
-        clipStripCache.set(cacheKey, urls);
-        setFrames(urls);
-      } catch {
-        // 帧条失败不影响片段，回退纯色片段背景
-      }
-    })();
-    return () => {
-      disposed = true;
-    };
-  }, [cacheKey, source, inPoint, outPoint, width]);
-
-  if (frames.length === 0) return null;
-  return (
-    <div className={styles.clipStrip} style={{ width: `${Math.max(2, Math.round(width))}px` }}>
-      {frames.map((url, index) => (
-        <img key={index} src={url} alt="" draggable={false} />
-      ))}
-    </div>
   );
 }
 
@@ -368,14 +301,6 @@ function ClipView({
       }}
       title={`${clip.name} · ${formatTimecode(duration)}`}
     >
-      {clip.kind === 'video' && !clip.missing && track.type !== 'audio' ? (
-        <ClipStrip
-          source={clip.source}
-          inPoint={clip.inPoint}
-          outPoint={clip.outPoint}
-          width={width}
-        />
-      ) : null}
       {clip.hasAudio && !clip.missing && (clip.kind === 'audio' || clip.kind === 'video') ? (
         <Waveform
           path={clip.source}

@@ -557,12 +557,12 @@
 
 .clipVideo {
   border-color: var(--clip-video-edge);
-  background: var(--clip-video);
+  background: transparent;
 }
 
 .clipOverlay {
   border-color: var(--clip-overlay-edge);
-  background: var(--clip-overlay);
+  background: transparent;
 }
 
 .clipSubtitle {
@@ -720,27 +720,6 @@
   pointer-events: none;
   color: color-mix(in srgb, var(--text) 42%, transparent);
   opacity: 0.9;
-}
-
-.clipStrip {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  display: flex;
-  gap: 1px;
-  padding: 0 1px;
-  align-items: stretch;
-  overflow: hidden;
-  pointer-events: none;
-  opacity: 0.55;
-}
-
-.clipStrip img {
-  flex: 1 1 0;
-  width: 0;
-  height: 100%;
-  object-fit: cover;
 }
 
 .rubberBox {

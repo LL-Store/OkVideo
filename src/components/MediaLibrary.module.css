@@ -276,31 +276,6 @@
   background: rgba(0, 0, 0, 0.75);
 }
 
-.stripBar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  gap: 1px;
-  padding: 0 1px;
-  height: 18px;
-  align-items: stretch;
-  background: rgba(0, 0, 0, 0.35);
-}
-
-.stripBar img {
-  flex: 1 1 0;
-  width: 0;
-  height: 100%;
-  object-fit: cover;
-}
-
-.stripFrameActive {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
 .swatch {
   aspect-ratio: 16 / 9;
   border-bottom: 1px solid var(--line-2);
