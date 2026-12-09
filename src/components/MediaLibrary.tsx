@@ -90,7 +90,6 @@ type DragPayload =
 /** 转场卡片的示意底图：直接内联，避免 CSS Modules 类名映射带来的差异 */
 export function MediaLibrary() {
   const assets = useAppStore((state) => state.assets);
-  const playhead = useAppStore((state) => state.playhead);
   const selectedTrackId = useAppStore((state) => state.selectedTrackId);
   const project = useAppStore((state) => state.project);
   const insertAssetClip = useAppStore((state) => state.insertAssetClip);
@@ -312,7 +311,7 @@ export function MediaLibrary() {
       useAppStore.getState().setNotice('先选一条轨道');
       return;
     }
-    insertAssetClip(trackId, asset, playhead);
+    insertAssetClip(trackId, asset, useAppStore.getState().playhead);
   };
 
   const startRename = (asset: MediaAsset) => {
@@ -963,7 +962,7 @@ export function MediaLibrary() {
               type="button"
               className={styles.assetMenuItem}
               onClick={() => {
-                addPictureInPicture(menu.asset, playhead);
+                addPictureInPicture(menu.asset, useAppStore.getState().playhead);
                 setMenu(null);
               }}
             >

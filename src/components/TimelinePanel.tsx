@@ -159,7 +159,6 @@ function ClipView({
   onMenu: (event: React.MouseEvent, info: { canSplit: boolean; locked: boolean }) => void;
 }) {
   const zoom = useAppStore((state) => state.zoom);
-  const playhead = useAppStore((state) => state.playhead);
   const snap = useAppStore((state) => state.settings.snap);
   const snapStrength = useAppStore((state) => state.settings.snapStrength);
   const snapCustomPx = useAppStore((state) => state.settings.snapCustomPx);
@@ -204,7 +203,7 @@ function ClipView({
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const delta = (event.clientX - drag.startX) / zoom;
-    const references = collectReferences(track, playhead, clip.id);
+    const references = collectReferences(track, useAppStore.getState().playhead, clip.id);
 
     if (drag.mode === 'move') {
       let nextStart = Math.max(0, drag.originStart + delta);
@@ -323,7 +322,7 @@ function ClipView({
         event.stopPropagation();
         useAppStore.getState().selectClip(clip.id, false);
         onMenu(event, {
-          canSplit: playhead > clip.start + 0.12 && playhead < start + duration - 0.12,
+          canSplit: useAppStore.getState().playhead > clip.start + 0.12 && useAppStore.getState().playhead < start + duration - 0.12,
           locked: track.locked,
         });
       }}
@@ -1059,10 +1058,41 @@ function TrackHeader({ track, index, total }: { track: Track; index: number; tot
   );
 }
 
+/** 播放头竖线与跟随滚动：独立订阅 playhead，避免整条时间线随播放重渲染 */
+function PlayheadLine({
+  zoom,
+  canvasRef,
+}: {
+  zoom: number;
+  canvasRef: React.RefObject<HTMLDivElement>;
+}) {
+  const playhead = useAppStore((state) => state.playhead);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const target = playhead * zoom;
+    const viewport = canvas.parentElement;
+    if (!viewport) return;
+    if (target < viewport.scrollLeft || target > viewport.scrollLeft + viewport.clientWidth - 60) {
+      viewport.scrollLeft = Math.max(0, target - viewport.clientWidth * 0.5);
+    }
+  }, [playhead, zoom, canvasRef]);
+  return (
+    <div className={styles.playhead} style={{ left: playhead * zoom }}>
+      <div className={styles.playheadHead} />
+    </div>
+  );
+}
+
+/** 头部时间码：独立订阅 playhead，避免工具条随播放重渲染 */
+function TimecodeBadge({ fps }: { fps: number }) {
+  const playhead = useAppStore((state) => state.playhead);
+  return <span className={styles.timecode}>{formatTimecode(playhead, fps)}</span>;
+}
+
 export function TimelinePanel() {
   const project = useAppStore((state) => state.project);
   const zoom = useAppStore((state) => state.zoom);
-  const playhead = useAppStore((state) => state.playhead);
   const snap = useAppStore((state) => state.settings.snap);
   const guideTime = useAppStore((state) => state.guideTime);
   const guideAlign = useAppStore((state) => state.guideAlign);
@@ -1200,17 +1230,6 @@ export function TimelinePanel() {
     return result;
   }, [width, zoom, step, viewLeft, viewWidth]);
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const target = playhead * zoom;
-    const viewport = canvas.parentElement;
-    if (!viewport) return;
-    if (target < viewport.scrollLeft || target > viewport.scrollLeft + viewport.clientWidth - 60) {
-      viewport.scrollLeft = Math.max(0, target - viewport.clientWidth * 0.5);
-    }
-  }, [playhead, zoom]);
-
   const scrub = (event: React.PointerEvent) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -1225,7 +1244,7 @@ export function TimelinePanel() {
       <div className={styles.panelHead}>
         <div className={styles.panelTitle}>时间线</div>
         <div className={styles.panelMeta}>
-          <span className={styles.timecode}>{formatTimecode(playhead, project.fps)}</span>
+          <TimecodeBadge fps={project.fps} />
           <span className={styles.panelDuration}>时长 {formatTimecode(duration, project.fps)}</span>
         </div>
         <div className={styles.panelTools}>
@@ -1373,9 +1392,7 @@ export function TimelinePanel() {
               <Lane key={track.id} track={track} hits={rubberHits} />
             ))}
 
-            <div className={styles.playhead} style={{ left: playhead * zoom }}>
-              <div className={styles.playheadHead} />
-            </div>
+            <PlayheadLine zoom={zoom} canvasRef={canvasRef} />
 
             {guideTime != null ? (
               <div

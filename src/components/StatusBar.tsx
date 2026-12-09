@@ -11,11 +11,16 @@ import styles from './StatusBar.module.css';
 
 type FfmpegState = 'checking' | 'ok' | 'missing' | 'browser';
 
-/** 实时播放电平条：rAF 读取 WebAudio 混音峰值，归一化后填充 */
+/** 实时播放电平条：仅在播放时用 rAF 读取 WebAudio 混音峰值，暂停即停表归零 */
 function MeterBar() {
+  const playing = useAppStore((state) => state.playing);
   const [level, setLevel] = useState(0);
 
   useEffect(() => {
+    if (!playing) {
+      setLevel(0);
+      return;
+    }
     let raf = 0;
     let last = -1;
     const tick = () => {
@@ -28,7 +33,7 @@ function MeterBar() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [playing]);
 
   const tone = level > 0.85 ? styles.meterHot : level > 0.6 ? styles.meterWarm : styles.meterCool;
   return (

@@ -113,18 +113,31 @@ function usePlaybackClock() {
     if (!playing) return;
     let frame = 0;
     let last = performance.now();
+    // 按工程帧率把 rAF 累积成整帧再提交 playhead：30fps 工程下 React 重渲染量
+    // 直接减半；video 元素自身仍由浏览器连续解码，时钟只做纠偏与 UI 驱动。
+    let acc = 0;
     const tick = (now: number) => {
       const state = useAppStore.getState();
       const delta = Math.min(0.25, (now - last) / 1000);
       last = now;
+      const fps = Math.max(1, state.project.fps || 30);
+      const frameDur = 1 / fps;
+      acc += delta;
       const total = projectDuration(state.project);
-      const next = state.playhead + delta;
+      let next = state.playhead;
+      // 一帧内最多追 4 步，避免长时间掉帧后一次性跳过太多
+      let steps = 0;
+      while (acc >= frameDur && steps < 4) {
+        next += frameDur;
+        acc -= frameDur;
+        steps += 1;
+      }
       if (next >= total) {
         state.setPlayhead(total);
         state.setPlaying(false);
         return;
       }
-      state.setPlayhead(next);
+      if (steps > 0) state.setPlayhead(next);
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
