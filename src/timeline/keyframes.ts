@@ -14,12 +14,17 @@ function clamp(value: number, min: number, max: number): number {
   return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
 }
 
-function easeRatio(ratio: number, easing: KeyframeEasing = 'linear'): number {
+/** 按缓动方式把线性进度 [0,1] 映射为曲线进度；供采样与曲线绘制复用 */
+export function easedRatio(ratio: number, easing: KeyframeEasing = 'linear'): number {
   const r = clamp(ratio, 0, 1);
   if (easing === 'easeIn') return r * r;
   if (easing === 'easeOut') return 1 - (1 - r) * (1 - r);
   if (easing === 'easeInOut') return r < 0.5 ? 2 * r * r : 1 - (-2 * r + 2) ** 2 / 2;
   return r;
+}
+
+function easeRatio(ratio: number, easing: KeyframeEasing = 'linear'): number {
+  return easedRatio(ratio, easing);
 }
 
 function normalizeEasing(value: ClipKeyframe['easing']): KeyframeEasing {

@@ -79,19 +79,9 @@ async function makeThumbnail(
   const maxHeight = 108;
 
   if (kind === 'image') {
-    try {
-      const image = await loadImage(mediaUrl(path));
-      const scale = Math.min(maxWidth / image.width, maxHeight / image.height, 1);
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL('image/jpeg', 0.8);
-    } catch {
-      return null;
-    }
+    // 图片直接引用可访问 URL：asset 协议图片经 canvas 绘制后会污染画布，
+    // toDataURL 无法导出，故缩略图交由 <img> 直显，object-fit 控制裁切。
+    return mediaUrl(path);
   }
 
   if (kind !== 'video') return null;

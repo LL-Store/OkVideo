@@ -357,6 +357,52 @@
   background: radial-gradient(circle at 50% 50%, var(--accent) 0 3px, transparent 3.5px);
 }
 
+/* 转场重叠区间：拼接点左右各半段，半透明 accent 渐变 */
+.junctionBandLeft,
+.junctionBandRight {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  pointer-events: none;
+  border-radius: 2px;
+}
+
+.junctionBandLeft {
+  background: linear-gradient(to right, rgba(120, 130, 255, 0.08), rgba(120, 130, 255, 0.22));
+}
+
+.junctionBandRight {
+  background: linear-gradient(to left, rgba(120, 130, 255, 0.08), rgba(120, 130, 255, 0.22));
+}
+
+/* 转场时长手柄：贴在重叠区间两端，左右拖拽 */
+.junctionHandle {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 1;
+  border-radius: 2px;
+}
+
+.junctionHandle::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 24%;
+  bottom: 24%;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0.55;
+  transition: opacity 0.12s ease;
+}
+
+.junctionHandle:hover::before {
+  opacity: 1;
+}
+
 .junctionMenu {
   position: fixed;
   z-index: 500;
@@ -436,6 +482,34 @@
   color: var(--accent);
 }
 
+.junctionMenuCustomDuration {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 6px;
+}
+
+.junctionMenuDurationInput {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fz-xs);
+}
+
+.junctionMenuDurationInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.junctionMenuDurationUnit {
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
 .junctionMenuItem:disabled {
   opacity: 0.42;
   cursor: default;
@@ -503,6 +577,13 @@
 
 .clipSelected {
   outline: 2px solid var(--clip-selected);
+  outline-offset: -1px;
+}
+
+/* 框选拖拽过程中被矩形命中的片段：淡 accent 底色 + 虚线描边，松手才转为选中态 */
+.clipRubberHit {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  outline: 1px dashed var(--accent);
   outline-offset: -1px;
 }
 
@@ -586,6 +667,42 @@
   z-index: 8;
 }
 
+.guideLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.guideLineStart {
+  border-left-color: var(--accent);
+}
+
+.guideLineEnd {
+  border-left-color: #7b4bd8;
+}
+
+.guideTag {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: rgba(20, 20, 24, 0.85);
+  color: var(--accent);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.guideLineEnd .guideTag {
+  color: #b79ae8;
+}
+
 .playheadHead {
   position: absolute;
   top: 0;
@@ -599,10 +716,38 @@
 .waveform {
   position: absolute;
   left: 2px;
-  right: 2px;
   bottom: 2px;
-  width: auto !important;
   pointer-events: none;
   color: color-mix(in srgb, var(--text) 42%, transparent);
   opacity: 0.9;
+}
+
+.clipStrip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  gap: 1px;
+  padding: 0 1px;
+  align-items: stretch;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.clipStrip img {
+  flex: 1 1 0;
+  width: 0;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rubberBox {
+  position: fixed;
+  border: 1px solid var(--accent, #4c8dff);
+  background: color-mix(in srgb, var(--accent, #4c8dff) 18%, transparent);
+  pointer-events: none;
+  z-index: 9;
+  border-radius: 2px;
 }

@@ -1,15 +1,26 @@
-/** 音频波形：用 WebAudio 解码素材，缓存归一化的峰值数组。 */
+/**
+ * 音频波形：缓存归一化的峰值数组。
+ *
+ * 桌面版交给 Rust 用内置 ffmpeg 流式解码（内存恒定，几小时的素材也没问题）；
+ * 只有在浏览器预览这种没有原生能力的场景下，才退回 WebAudio 整包解码——
+ * 那条路径会把整个文件和一份完整 PCM 缓冲塞进内存，只适合短视频。
+ */
 
-import { mediaUrl } from '@/io/native';
+import { isNative, mediaUrl } from '@/io/native';
+import { waveformPeaks } from '@/io/native';
+import { normalizePeaks } from './waveformPeaks';
 
 const cache = new Map<string, Promise<number[] | null>>();
 const BUCKETS = 1200;
+/** 浏览器兜底路径的体积上限：超过这个值不画波形，避免把页面拖死 */
+const BROWSER_DECODE_LIMIT = 128 * 1024 * 1024;
 
-async function decodePeaks(path: string): Promise<number[] | null> {
+async function decodePeaksInBrowser(path: string): Promise<number[] | null> {
   try {
     const response = await fetch(mediaUrl(path));
     if (!response.ok) return null;
     const data = await response.arrayBuffer();
+    if (data.byteLength > BROWSER_DECODE_LIMIT) return null;
     const context = new AudioContext();
     try {
       const buffer = await context.decodeAudioData(data.slice(0));
@@ -29,8 +40,7 @@ async function decodePeaks(path: string): Promise<number[] | null> {
           if (max > peaks[bucket]) peaks[bucket] = max;
         }
       }
-      const overall = peaks.reduce((max, value) => Math.max(max, value), 0) || 1;
-      return peaks.map((value) => value / overall);
+      return normalizePeaks(peaks);
     } finally {
       void context.close();
     }
@@ -40,11 +50,17 @@ async function decodePeaks(path: string): Promise<number[] | null> {
   }
 }
 
-export function loadWaveform(path: string): Promise<number[] | null> {
+/**
+ * @param path 素材绝对路径
+ * @param duration 素材时长（秒）；原生路径用它把采样落到固定数量的桶里
+ */
+export function loadWaveform(path: string, duration: number): Promise<number[] | null> {
   if (!path) return Promise.resolve(null);
   const cached = cache.get(path);
   if (cached) return cached;
-  const promise = decodePeaks(path);
+  const promise = isNative()
+    ? waveformPeaks(path, duration, BUCKETS).then((peaks) => peaks ?? decodePeaksInBrowser(path))
+    : decodePeaksInBrowser(path);
   cache.set(path, promise);
   return promise;
 }

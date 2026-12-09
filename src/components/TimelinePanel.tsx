@@ -7,14 +7,20 @@
 
 import { createPortal } from 'react-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Clip, Track } from '@/types';
+import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { Clip, Marker, Track } from '@/types';
 import { useAppStore, collectReferences } from '@/store';
-import { TRACK_TYPE_LABEL } from '@/constants';
-import { clipDuration, projectDuration, snapStart, trackJunctions, trackReferences } from '@/timeline/ops';
-import { TRANSITION_OPTIONS, transitionName } from '@/timeline/transitions';
+import { TRACK_TYPE_LABEL, MIN_CLIP_DURATION } from '@/constants';
+import { boxesOverlap, clipDuration, projectDuration, snapPixelTolerance, snapStart, snapReference, snapToEdges, trackJunctions, trackReferences } from '@/timeline/ops';
+import type { Box } from '@/timeline/ops';
+import { TRANSITION_OPTIONS, clampTransitionDuration, transitionName } from '@/timeline/transitions';
 import { formatTimecode } from '@/utils/time';
 import { Icon } from './Icons';
 import { loadWaveform } from '@/media/waveform';
+import { renderFrameStrip } from '@/media/frameStripMedia';
+import { clampFrameCount } from '@/media/frameStrip';
+import { isNative, cacheRoot, ensureDir, joinPath, mediaUrl } from '@/io/native';
+import { replaceSelectedClip, freezeSelectedFrame, insertStillFrame } from '@/io/actions';
 import styles from './TimelinePanel.module.css';
 
 const MIN_STEP = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
@@ -47,6 +53,8 @@ interface DragState {
   startX: number;
   originStart: number;
   originDuration: number;
+  originEnd: number;
+  ripple: boolean;
   pointerId: number;
 }
 
@@ -68,12 +76,15 @@ function Waveform({
   useEffect(() => {
     let disposed = false;
     void (async () => {
-      const peaks = await loadWaveform(path);
+      const peaks = await loadWaveform(path, sourceDuration || outPoint || 0);
       if (disposed || !peaks || !ref.current) return;
       const canvas = ref.current;
-      const pixelWidth = Math.max(2, Math.round(width));
+      // 画布按时间线宽度画，但**位图**像素宽度必须封顶：3 小时素材在默认缩放下有 44 万
+      // CSS 像素宽，乘上 dpr 之后一张波形图要占上百兆内存，8G 机器上足够把进程顶到
+      // 「内存不足」而闪退。位图按 8000 封顶，显示宽度仍然铺满片段，由 CSS 拉伸。
+      const pixelWidth = Math.min(8000, Math.max(2, Math.round(width)));
       const height = 20;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
       canvas.width = Math.round(pixelWidth * dpr);
       canvas.height = Math.round(height * dpr);
       const ctx = canvas.getContext('2d');
@@ -96,21 +107,109 @@ function Waveform({
     };
   }, [path, sourceDuration, inPoint, outPoint, width]);
 
-  return <canvas ref={ref} className={styles.waveform} style={{ width: '100%', height: 20 }} />;
+  // 位图封顶后必须显式给 CSS 宽度，绝对定位 + 左右 2px 的组合对 canvas 会退化成
+  // 用位图宽度显示，波形就只铺满片段开头那一小段。
+  return (
+    <canvas
+      ref={ref}
+      className={styles.waveform}
+      style={{ width: `${Math.max(2, Math.round(width))}px`, height: 20 }}
+    />
+  );
+}
+
+/** 时间线视频片段帧条：按片段可见宽度估帧数，在素材入出点区间抽帧，模块级缓存复用 */
+const clipStripCache = new Map<string, string[]>();
+
+/** 清空时间线片段帧条内存缓存（缓存目录被清理后调用） */
+export function clearClipStripCache(): void {
+  clipStripCache.clear();
+}
+
+function ClipStrip({
+  source,
+  inPoint,
+  outPoint,
+  width,
+}: {
+  source: string;
+  inPoint: number;
+  outPoint: number;
+  width: number;
+}) {
+  const cacheKey = `${source}#${inPoint}#${outPoint}`;
+  const [frames, setFrames] = useState<string[]>(() => clipStripCache.get(cacheKey) ?? []);
+
+  useEffect(() => {
+    let disposed = false;
+    if (clipStripCache.has(cacheKey)) {
+      setFrames(clipStripCache.get(cacheKey) ?? []);
+      return undefined;
+    }
+    if (!isNative() || !source || width < 90) return undefined;
+    void (async () => {
+      try {
+        const outDir = joinPath(await cacheRoot(), 'strips');
+        await ensureDir(outDir);
+        const count = clampFrameCount(Math.max(2, Math.round(width / 30)));
+        const report = await renderFrameStrip(source, outDir, {
+          start: inPoint,
+          end: outPoint,
+          duration: Math.max(0, outPoint - inPoint),
+          count,
+          width: 96,
+        });
+        const urls = report.frames.filter((frame) => frame.ok).map((frame) => mediaUrl(frame.output));
+        if (disposed || urls.length === 0) return;
+        clipStripCache.set(cacheKey, urls);
+        setFrames(urls);
+      } catch {
+        // 帧条失败不影响片段，回退纯色片段背景
+      }
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, [cacheKey, source, inPoint, outPoint, width]);
+
+  if (frames.length === 0) return null;
+  return (
+    <div className={styles.clipStrip} style={{ width: `${Math.max(2, Math.round(width))}px` }}>
+      {frames.map((url, index) => (
+        <img key={index} src={url} alt="" draggable={false} />
+      ))}
+    </div>
+  );
+}
+
+interface RipplePreview {
+  clipId: string;
+  delta: number;
+  originEnd: number;
 }
 
 function ClipView({
   clip,
   track,
+  rippleShift,
+  highlighted,
+  onRipplePreview,
   onMenu,
 }: {
   clip: Clip;
   track: Track;
+  /** 波纹裁剪预览：后续相邻片段随动的时间偏移（秒），仅作用于预览位置 */
+  rippleShift: number;
+  /** 框选拖拽过程中被矩形命中的高亮反馈 */
+  highlighted?: boolean;
+  onRipplePreview: (info: RipplePreview | null) => void;
   onMenu: (event: React.MouseEvent, info: { canSplit: boolean; locked: boolean }) => void;
 }) {
   const zoom = useAppStore((state) => state.zoom);
   const playhead = useAppStore((state) => state.playhead);
   const snap = useAppStore((state) => state.settings.snap);
+  const snapStrength = useAppStore((state) => state.settings.snapStrength);
+  const snapCustomPx = useAppStore((state) => state.settings.snapCustomPx);
   const selected = useAppStore((state) => state.selection.includes(clip.id));
   const [preview, setPreview] = useState<{ start: number; duration: number } | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -133,12 +232,15 @@ function ClipView({
     if (event.button !== 0) return;
     useAppStore.getState().selectClip(clip.id, event.shiftKey || event.ctrlKey || event.metaKey);
     if (track.locked) return;
+    const originDuration = clipDuration(clip);
     dragRef.current = {
       mode,
       clipId: clip.id,
       startX: event.clientX,
       originStart: clip.start,
-      originDuration: clipDuration(clip),
+      originDuration,
+      originEnd: clip.start + originDuration,
+      ripple: event.altKey,
       pointerId: event.pointerId,
     };
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
@@ -152,27 +254,67 @@ function ClipView({
 
     if (drag.mode === 'move') {
       let nextStart = Math.max(0, drag.originStart + delta);
-      if (snap) nextStart = snapStart(nextStart, drag.originDuration, references, 8 / zoom);
+      const tol = snapPixelTolerance(snapStrength, snapCustomPx) / zoom;
+      if (snap) {
+        nextStart = snapStart(nextStart, drag.originDuration, references, tol);
+        const ref = snapReference(nextStart, drag.originDuration, references, tol);
+        useAppStore.getState().setGuideTime(ref?.time ?? null, ref?.align ?? null);
+      } else {
+        useAppStore.getState().setGuideTime(null);
+      }
       setPreview({ start: nextStart, duration: drag.originDuration });
+      onRipplePreview(null);
       return;
     }
 
     if (drag.mode === 'trimStart') {
       let nextStart = Math.max(
         0,
-        Math.min(drag.originStart + delta, drag.originStart + drag.originDuration - 0.1),
+        Math.min(drag.originStart + delta, drag.originStart + drag.originDuration - MIN_CLIP_DURATION),
       );
-      if (snap) nextStart = snapStart(nextStart, 0, references, 8 / zoom);
+      const tol = snapPixelTolerance(snapStrength, snapCustomPx) / zoom;
+      if (snap) {
+        nextStart = snapStart(nextStart, 0, references, tol);
+        const ref = snapReference(nextStart, 0, references, tol);
+        useAppStore.getState().setGuideTime(ref?.time ?? null, 'start');
+      } else {
+        useAppStore.getState().setGuideTime(null);
+      }
       setPreview({
         start: nextStart,
-        duration: Math.max(0.1, drag.originStart + drag.originDuration - nextStart),
+        duration: Math.max(MIN_CLIP_DURATION, drag.originStart + drag.originDuration - nextStart),
       });
+      if (drag.ripple) {
+        onRipplePreview({
+          clipId: drag.clipId,
+          delta: nextStart - drag.originStart,
+          originEnd: drag.originEnd,
+        });
+      } else {
+        onRipplePreview(null);
+      }
       return;
     }
 
-    let nextEnd = Math.max(drag.originStart + 0.1, drag.originStart + drag.originDuration + delta);
-    if (snap) nextEnd = snapStart(nextEnd, 0, references, 8 / zoom);
-    setPreview({ start: drag.originStart, duration: Math.max(0.1, nextEnd - drag.originStart) });
+    let nextEnd = Math.max(drag.originStart + MIN_CLIP_DURATION, drag.originStart + drag.originDuration + delta);
+    const tol = snapPixelTolerance(snapStrength, snapCustomPx) / zoom;
+    if (snap) {
+      nextEnd = snapStart(nextEnd, 0, references, tol);
+      const ref = snapReference(nextEnd, 0, references, tol);
+      useAppStore.getState().setGuideTime(ref?.time ?? null, 'end');
+    } else {
+      useAppStore.getState().setGuideTime(null);
+    }
+    setPreview({ start: drag.originStart, duration: Math.max(MIN_CLIP_DURATION, nextEnd - drag.originStart) });
+    if (drag.ripple) {
+      onRipplePreview({
+        clipId: drag.clipId,
+        delta: nextEnd - drag.originEnd,
+        originEnd: drag.originEnd,
+      });
+    } else {
+      onRipplePreview(null);
+    }
   };
 
   const end = (event: React.PointerEvent) => {
@@ -181,31 +323,35 @@ function ClipView({
     dragRef.current = null;
     const draft = preview;
     setPreview(null);
+    onRipplePreview(null);
+    useAppStore.getState().setGuideTime(null);
     if (!draft) return;
 
     if (drag.mode === 'move') {
       useAppStore.getState().moveClipTo(clip.id, draft.start);
     } else if (drag.mode === 'trimStart') {
-      useAppStore.getState().trimStartTo(clip.id, draft.start);
+      useAppStore.getState().trimStartTo(clip.id, draft.start, drag.ripple);
     } else {
-      useAppStore.getState().trimEndTo(clip.id, draft.start + draft.duration);
+      useAppStore.getState().trimEndTo(clip.id, draft.start + draft.duration, drag.ripple);
     }
     (event.currentTarget as HTMLElement).releasePointerCapture(drag.pointerId);
   };
 
   return (
     <div
+      data-clip-id={clip.id}
       className={[
         styles.clip,
         clipClass,
         selected ? styles.clipSelected : '',
+        highlighted ? styles.clipRubberHit : '',
         clip.missing ? styles.clipMissing : '',
         track.locked ? styles.clipLocked : '',
         clip.groupId ? styles.clipGrouped : '',
       ]
         .filter(Boolean)
         .join(' ')}
-      style={{ left: start * zoom, width }}
+      style={{ left: (start + rippleShift) * zoom, width }}
       onPointerDown={(event) => begin(event, 'move')}
       onPointerMove={move}
       onPointerUp={end}
@@ -222,6 +368,14 @@ function ClipView({
       }}
       title={`${clip.name} · ${formatTimecode(duration)}`}
     >
+      {clip.kind === 'video' && !clip.missing && track.type !== 'audio' ? (
+        <ClipStrip
+          source={clip.source}
+          inPoint={clip.inPoint}
+          outPoint={clip.outPoint}
+          width={width}
+        />
+      ) : null}
       {clip.hasAudio && !clip.missing && (clip.kind === 'audio' || clip.kind === 'video') ? (
         <Waveform
           path={clip.source}
@@ -254,7 +408,109 @@ function ClipView({
   );
 }
 
-function Lane({ track }: { track: Track }) {
+interface JunctionDrag {
+  side: 'left' | 'right';
+  clipId: string;
+  startX: number;
+  originDur: number;
+  pointerId: number;
+}
+
+/** 拼接点转场：竖线标记 + 左右手柄拖拽调整转场时长（松手才提交）。 */
+function JunctionView({
+  left,
+  right,
+  time,
+  track,
+  onMenu,
+}: {
+  left: Clip;
+  right: Clip;
+  time: number;
+  track: Track;
+  onMenu: (event: React.MouseEvent, clipId: string) => void;
+}) {
+  const zoom = useAppStore((state) => state.zoom);
+  const transition = right.transition ?? null;
+  const [previewDur, setPreviewDur] = useState<number | null>(null);
+  const dragRef = useRef<JunctionDrag | null>(null);
+
+  const dur = previewDur ?? transition?.duration ?? 0;
+  const half = (dur / 2) * zoom;
+
+  const begin = (event: ReactPointerEvent, side: 'left' | 'right') => {
+    event.stopPropagation();
+    if (event.button !== 0 || !transition || track.locked) return;
+    dragRef.current = {
+      side,
+      clipId: right.id,
+      startX: event.clientX,
+      originDur: transition.duration,
+      pointerId: event.pointerId,
+    };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  };
+
+  const move = (event: ReactPointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const delta = (event.clientX - drag.startX) / zoom;
+    const raw = drag.side === 'left' ? drag.originDur - delta : drag.originDur + delta;
+    setPreviewDur(clampTransitionDuration(left, right, raw));
+  };
+
+  const end = (event: ReactPointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    dragRef.current = null;
+    const draft = previewDur;
+    setPreviewDur(null);
+    if (draft !== null) useAppStore.getState().setTransitionDuration(right.id, draft);
+    (event.currentTarget as HTMLElement).releasePointerCapture(drag.pointerId);
+  };
+
+  return (
+    <div
+      className={`${styles.junction} ${transition ? styles.junctionActive : ''}`}
+      style={{ left: time * zoom }}
+      title={
+        transition
+          ? `转场：${transitionName(transition.kind)}（时长 ${dur.toFixed(1)}s，拖拽两侧手柄调整，右键可更换）`
+          : '拼接点：右键设置转场，或从「转场」面板拖过来'
+      }
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onMenu(event, right.id);
+      }}
+    >
+      {transition && (
+        <>
+          <div className={styles.junctionBandLeft} style={{ left: -half, width: half }} />
+          <div className={styles.junctionBandRight} style={{ left: 0, width: half }} />
+          <div
+            className={styles.junctionHandle}
+            style={{ left: -half - 3 }}
+            onPointerDown={(event) => begin(event, 'left')}
+            onPointerMove={move}
+            onPointerUp={end}
+            onPointerCancel={end}
+          />
+          <div
+            className={styles.junctionHandle}
+            style={{ left: half - 3 }}
+            onPointerDown={(event) => begin(event, 'right')}
+            onPointerMove={move}
+            onPointerUp={end}
+            onPointerCancel={end}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+function Lane({ track, hits }: { track: Track; hits: Set<string> }) {
   const zoom = useAppStore((state) => state.zoom);
   const assets = useAppStore((state) => state.assets);
   const selectedTrackId = useAppStore((state) => state.selectedTrackId);
@@ -277,11 +533,18 @@ function Lane({ track }: { track: Track }) {
       }
     | null
   >(null);
+  const [durationDraft, setDurationDraft] = useState<string | null>(null);
+  const [ripplePreview, setRipplePreview] = useState<RipplePreview | null>(null);
 
   const junctions = track.type === 'video' || track.type === 'overlay' ? trackJunctions(track) : [];
   const menuClip =
     menu && menu.kind === 'junction' ? track.clips.find((clip) => clip.id === menu.clipId) : undefined;
   const menuTransition = menuClip?.transition;
+
+  // 切换拼接点或时长被外部改动时，把输入框草稿同步成当前值
+  useEffect(() => {
+    if (menuTransition) setDurationDraft(menuTransition.duration.toFixed(1));
+  }, [menu?.clipId, menuTransition?.duration]);
 
   useEffect(() => {
     if (!menu) return;
@@ -299,6 +562,17 @@ function Lane({ track }: { track: Track }) {
       window.removeEventListener('keydown', escape);
     };
   }, [menu]);
+
+  /** 失焦或回车时提交自由时长；非法输入回退到当前值，不写入工程 */
+  const commitDurationDraft = () => {
+    if (!menu || menu.kind !== 'junction' || !menuTransition) return;
+    const parsed = Number(durationDraft);
+    if (durationDraft === null || durationDraft.trim() === '' || !Number.isFinite(parsed)) {
+      setDurationDraft(menuTransition.duration.toFixed(1));
+      return;
+    }
+    useAppStore.getState().setTransitionDuration(menu.clipId, parsed);
+  };
 
   return (
     <div
@@ -325,7 +599,7 @@ function Lane({ track }: { track: Track }) {
         const rect = event.currentTarget.getBoundingClientRect();
         const time = Math.max(0, (event.clientX - rect.left) / zoom);
         const snapped = useAppStore.getState().settings.snap
-          ? snapStart(time, 0, trackReferences(track), 8 / zoom)
+          ? snapStart(time, 0, trackReferences(track), snapPixelTolerance(useAppStore.getState().settings.snapStrength, useAppStore.getState().settings.snapCustomPx) / zoom)
           : time;
         useAppStore.getState().insertAssetClip(track.id, asset, snapped);
       }}
@@ -336,46 +610,57 @@ function Lane({ track }: { track: Track }) {
         useAppStore.getState().setPlaying(false);
         useAppStore.getState().setPlayhead(time);
         useAppStore.getState().selectTrack(track.id);
-        useAppStore.getState().clearSelection();
+        // 按住修饰键做并入式框选时，保留现有选择，不在这里清空
+        if (!(event.shiftKey || event.ctrlKey || event.metaKey)) {
+          useAppStore.getState().clearSelection();
+        }
       }}
     >
       {[...track.clips]
         .sort((a, b) => a.start - b.start)
-        .map((clip) => (
-          <ClipView
-            key={clip.id}
-            clip={clip}
-            track={track}
-            onMenu={(event, info) =>
-              setMenu({
-                kind: 'clip',
-                ...clampMenuPosition(event.clientX, event.clientY, 236, 300),
-                clipId: clip.id,
-                clipName: clip.name,
-                canSplit: info.canSplit,
-                locked: info.locked,
-              })
-            }
-          />
-        ))}
+        .map((clip) => {
+          const rippleShift =
+            ripplePreview &&
+            clip.id !== ripplePreview.clipId &&
+            clip.start >= ripplePreview.originEnd - 1e-6
+              ? ripplePreview.delta
+              : 0;
+          return (
+            <ClipView
+              key={clip.id}
+              clip={clip}
+              track={track}
+              rippleShift={rippleShift}
+              highlighted={hits.has(clip.id)}
+              onRipplePreview={setRipplePreview}
+              onMenu={(event, info) =>
+                setMenu({
+                  kind: 'clip',
+                  ...clampMenuPosition(event.clientX, event.clientY, 236, 300),
+                  clipId: clip.id,
+                  clipName: clip.name,
+                  canSplit: info.canSplit,
+                  locked: info.locked,
+                })
+              }
+            />
+          );
+        })}
 
       {junctions.map((junction) => (
-        <div
+        <JunctionView
           key={`${junction.left.id}-${junction.right.id}`}
-          className={`${styles.junction} ${junction.right.transition ? styles.junctionActive : ''}`}
-          style={{ left: junction.time * zoom }}
-          title={
-            junction.right.transition
-              ? `转场：${transitionName(junction.right.transition.kind)}（右键可更换）`
-              : '拼接点：右键设置转场，或从「转场」面板拖过来'
-          }
-          onContextMenu={(event) => {
+          left={junction.left}
+          right={junction.right}
+          time={junction.time}
+          track={track}
+          onMenu={(event, clipId) => {
             event.preventDefault();
             event.stopPropagation();
             setMenu({
               kind: 'junction',
               ...clampMenuPosition(event.clientX, event.clientY, 250, 430),
-              clipId: junction.right.id,
+              clipId,
             });
           }}
         />
@@ -421,11 +706,31 @@ function Lane({ track }: { track: Track }) {
                     }`}
                     onClick={() => {
                       useAppStore.getState().setTransitionDuration(menu.clipId, value);
+                      setDurationDraft(value.toFixed(1));
                     }}
                   >
                     {value}s
                   </button>
                 ))}
+              </div>
+              <div className={styles.junctionMenuCustomDuration}>
+                <input
+                  type="number"
+                  className={styles.junctionMenuDurationInput}
+                  min={0.1}
+                  max={3}
+                  step={0.1}
+                  value={durationDraft ?? ''}
+                  onChange={(event) => setDurationDraft(event.target.value)}
+                  onBlur={commitDurationDraft}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
+                <span className={styles.junctionMenuDurationUnit}>秒</span>
               </div>
             </>
           ) : null}
@@ -485,6 +790,112 @@ function Lane({ track }: { track: Track }) {
           >
             在播放头处分割
           </button>
+          {(() => {
+            const target = track.clips.find((item) => item.id === menu.clipId);
+            if (!target || target.kind === 'text' || target.kind === 'color') return null;
+            return (
+              <button
+                type="button"
+                className={styles.junctionMenuItem}
+                disabled={menu.locked}
+                onClick={() => {
+                  void replaceSelectedClip();
+                  setMenu(null);
+                }}
+              >
+                替换素材…
+              </button>
+            );
+          })()}
+          {(() => {
+            const target = track.clips.find((item) => item.id === menu.clipId);
+            if (!target?.missing) return null;
+            return (
+              <button
+                type="button"
+                className={styles.junctionMenuItem}
+                title="该片段素材已丢失，打开重新链接对话框选择新文件"
+                onClick={() => {
+                  useAppStore.getState().openDialog('relink');
+                  setMenu(null);
+                }}
+              >
+                重新链接素材…
+              </button>
+            );
+          })()}
+          {(() => {
+            const target = track.clips.find((item) => item.id === menu.clipId);
+            if (!target || target.kind !== 'video' || target.reverse) return null;
+            return (
+              <button
+                type="button"
+                className={styles.junctionMenuItem}
+                disabled={menu.locked}
+                title="把整段视频固定为当前这一帧的静帧"
+                onClick={() => {
+                  void freezeSelectedFrame();
+                  setMenu(null);
+                }}
+              >
+                定格当前帧
+              </button>
+            );
+          })()}
+          {(() => {
+            const target = track.clips.find((item) => item.id === menu.clipId);
+            if (!target || target.kind !== 'video' || target.reverse) return null;
+            return (
+              <button
+                type="button"
+                className={styles.junctionMenuItem}
+                disabled={menu.locked}
+                title="在播放头处切开，插入一段静帧并把原片向后撑开"
+                onClick={() => {
+                  void insertStillFrame();
+                  setMenu(null);
+                }}
+              >
+                插入静帧（撑开原片）
+              </button>
+            );
+          })()}
+          {(() => {
+            const target = track.clips.find((item) => item.id === menu.clipId);
+            if (!target || !target.linkId) return null;
+            return (
+              <button
+                type="button"
+                className={styles.junctionMenuItem}
+                disabled={menu.locked}
+                title="把该片段所属的视音频链接全部拆开"
+                onClick={() => {
+                  useAppStore.getState().unlinkSelection();
+                  setMenu(null);
+                }}
+              >
+                解除链接
+              </button>
+            );
+          })()}
+          {(() => {
+            const target = track.clips.find((item) => item.id === menu.clipId);
+            if (!target || track.type !== 'overlay' || (target.kind !== 'video' && target.kind !== 'image')) {
+              return null;
+            }
+            const act = (dir: 'up' | 'down' | 'top' | 'bottom') => {
+              useAppStore.getState().reorderClip(target.id, dir);
+              setMenu(null);
+            };
+            return (
+              <>
+                <button type="button" className={styles.junctionMenuItem} disabled={menu.locked} onClick={() => act('up')}>上移一层</button>
+                <button type="button" className={styles.junctionMenuItem} disabled={menu.locked} onClick={() => act('down')}>下移一层</button>
+                <button type="button" className={styles.junctionMenuItem} disabled={menu.locked} onClick={() => act('top')}>置顶</button>
+                <button type="button" className={styles.junctionMenuItem} disabled={menu.locked} onClick={() => act('bottom')}>置底</button>
+              </>
+            );
+          })()}
           <button
             type="button"
             className={styles.junctionMenuItem}
@@ -691,11 +1102,115 @@ export function TimelinePanel() {
   const zoom = useAppStore((state) => state.zoom);
   const playhead = useAppStore((state) => state.playhead);
   const snap = useAppStore((state) => state.settings.snap);
+  const guideTime = useAppStore((state) => state.guideTime);
+  const guideAlign = useAppStore((state) => state.guideAlign);
   const [scrollTop, setScrollTop] = useState(0);
+  const [viewLeft, setViewLeft] = useState(0);
   const [showAdd, setShowAdd] = useState(false);
   const [viewWidth, setViewWidth] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+
+  // 标记点拖拽：记录起点与原始时间，超阈值才视为移动，避免点击跳转被误触发
+  const markerDrag = useRef<{ id: string; startX: number; originTime: number; moved: boolean } | null>(
+    null,
+  );
+  const [previewMarker, setPreviewMarker] = useState<{ id: string; time: number } | null>(null);
+
+  const onMarkerDown = (event: ReactPointerEvent<HTMLButtonElement>, marker: Marker) => {
+    event.stopPropagation();
+    if (event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    markerDrag.current = { id: marker.id, startX: event.clientX, originTime: marker.time, moved: false };
+  };
+
+  const onMarkerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = markerDrag.current;
+    if (!drag) return;
+    const delta = (event.clientX - drag.startX) / zoom;
+    if (Math.abs(delta) > 4 / zoom) drag.moved = true;
+    if (drag.moved) {
+      setPreviewMarker({ id: drag.id, time: Math.max(0, drag.originTime + delta) });
+    }
+  };
+
+  const onMarkerUp = () => {
+    const drag = markerDrag.current;
+    if (drag?.moved && previewMarker) {
+      useAppStore.getState().updateMarker(drag.id, { time: previewMarker.time });
+    }
+    setPreviewMarker(null);
+  };
+  // 框选：在轨道空白处拖出矩形，选中框内跨轨片段；Shift / Ctrl / Meta 并入现有选择
+  const [rubber, setRubber] = useState<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    additive: boolean;
+  } | null>(null);
+  const rubberRef = useRef<typeof rubber>(null);
+  const [rubberHits, setRubberHits] = useState<Set<string>>(new Set());
+  const setRubberState = (value: typeof rubber) => {
+    rubberRef.current = value;
+    setRubber(value);
+  };
+
+  /** 收集与给定屏幕矩形相交的片段 id（DOM 命中，框选松手与实时高亮共用） */
+  const collectRubberIds = (box: Box): string[] => {
+    const ids: string[] = [];
+    canvasRef.current?.querySelectorAll<HTMLElement>('[data-clip-id]').forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      if (boxesOverlap(box, { x0: rect.left, y0: rect.top, x1: rect.right, y1: rect.bottom })) {
+        const clipId = el.dataset.clipId;
+        if (clipId) ids.push(clipId);
+      }
+    });
+    return ids;
+  };
+
+  const onRubberDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('[data-clip-id], [data-marker], [data-ruler], button, input, a')) return;
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    setRubberState({ x0: event.clientX, y0: event.clientY, x1: event.clientX, y1: event.clientY, additive });
+    setRubberHits(new Set());
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onRubberMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const current = rubberRef.current;
+    if (!current) return;
+    let x1 = event.clientX;
+    const settings = useAppStore.getState().settings;
+    if (settings.snap) {
+      const edges: number[] = [];
+      canvasRef.current?.querySelectorAll<HTMLElement>('[data-clip-id]').forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        edges.push(rect.left, rect.right);
+      });
+      const tol = snapPixelTolerance(settings.snapStrength, settings.snapCustomPx);
+      x1 = snapToEdges(event.clientX, edges, tol).value;
+    }
+    const next = { ...current, x1, y1: event.clientY };
+    setRubberState(next);
+    const box: Box = { x0: next.x0, y0: next.y0, x1: next.x1, y1: next.y1 };
+    setRubberHits(new Set(collectRubberIds(box)));
+  };
+
+  const onRubberUp = () => {
+    const current = rubberRef.current;
+    setRubberState(null);
+    setRubberHits(new Set());
+    if (!current) return;
+    const dx = Math.abs(current.x1 - current.x0);
+    const dy = Math.abs(current.y1 - current.y0);
+    if (dx < 4 && dy < 4) return; // 位移过小视为点击，交给背景点击逻辑
+    const box: Box = { x0: current.x0, y0: current.y0, x1: current.x1, y1: current.y1 };
+    const ids = collectRubberIds(box);
+    useAppStore.getState().selectMany(ids, current.additive);
+  };
 
   const duration = projectDuration(project);
   const step = pickStep(zoom);
@@ -711,12 +1226,17 @@ export function TimelinePanel() {
     return () => observer.disconnect();
   }, []);
 
+  // 刻度只画可视范围内的：3 小时素材按秒铺刻度是一万多个节点，
+  // 既拖慢滚动，也会让系统无障碍树膨胀到几十万个元素（打开文件对话框时正是它在吃内存）。
   const ticks = useMemo(() => {
     const result: number[] = [];
-    const total = Math.ceil(width / zoom / step);
-    for (let index = 0; index <= total; index += 1) result.push(index * step);
+    const totalIndex = Math.ceil(width / zoom / step);
+    const first = Math.max(0, Math.floor(viewLeft / zoom / step) - 1);
+    const visible = Math.ceil((viewWidth || 900) / zoom / step) + 3;
+    const last = Math.min(totalIndex, first + visible);
+    for (let index = first; index <= last; index += 1) result.push(index * step);
     return result;
-  }, [width, zoom, step]);
+  }, [width, zoom, step, viewLeft, viewWidth]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -823,10 +1343,22 @@ export function TimelinePanel() {
           className={styles.scroll}
           ref={scrollRef}
           data-timeline-scroll
-          onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+          onScroll={(event) => {
+            setScrollTop(event.currentTarget.scrollTop);
+            setViewLeft(event.currentTarget.scrollLeft);
+          }}
         >
-          <div className={styles.canvas} ref={canvasRef} style={{ width }}>
+          <div
+            className={styles.canvas}
+            ref={canvasRef}
+            style={{ width }}
+            onPointerDown={onRubberDown}
+            onPointerMove={onRubberMove}
+            onPointerUp={onRubberUp}
+            onPointerCancel={onRubberUp}
+          >
             <div
+              data-ruler
               className={styles.ruler}
               onPointerDown={(event) => {
                 scrub(event);
@@ -846,11 +1378,17 @@ export function TimelinePanel() {
                   key={marker.id}
                   type="button"
                   className={styles.marker}
-                  style={{ left: marker.time * zoom, color: marker.color }}
-                  title={`${marker.label} · ${formatTimecode(marker.time, project.fps)}（双击改名，右键删除）`}
-                  onPointerDown={(event) => event.stopPropagation()}
+                  style={{
+                    left: (previewMarker?.id === marker.id ? previewMarker.time : marker.time) * zoom,
+                    color: marker.color,
+                  }}
+                  title={`${marker.label} · ${formatTimecode(marker.time, project.fps)}（拖拽移动，双击改名，右键删除）`}
+                  onPointerDown={(event) => onMarkerDown(event, marker)}
+                  onPointerMove={onMarkerMove}
+                  onPointerUp={onMarkerUp}
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (markerDrag.current?.moved) return;
                     useAppStore.getState().setPlayhead(marker.time);
                   }}
                   onDoubleClick={(event) => {
@@ -870,12 +1408,33 @@ export function TimelinePanel() {
             </div>
 
             {project.tracks.map((track) => (
-              <Lane key={track.id} track={track} />
+              <Lane key={track.id} track={track} hits={rubberHits} />
             ))}
 
             <div className={styles.playhead} style={{ left: playhead * zoom }}>
               <div className={styles.playheadHead} />
             </div>
+
+            {guideTime != null ? (
+              <div
+                className={`${styles.guideLine} ${guideAlign === 'end' ? styles.guideLineEnd : styles.guideLineStart}`}
+                style={{ left: guideTime * zoom }}
+              >
+                <span className={styles.guideTag}>{guideAlign === 'end' ? '末尾对齐' : '起点对齐'}</span>
+              </div>
+            ) : null}
+
+            {rubber ? (
+              <div
+                className={styles.rubberBox}
+                style={{
+                  left: Math.min(rubber.x0, rubber.x1),
+                  top: Math.min(rubber.y0, rubber.y1),
+                  width: Math.abs(rubber.x1 - rubber.x0),
+                  height: Math.abs(rubber.y1 - rubber.y0),
+                }}
+              />
+            ) : null}
           </div>
         </div>
       </div>

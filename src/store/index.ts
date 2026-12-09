@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import type {
   AutosaveSnapshot,
   Clip,
+  ExportOptions,
   LoadedProject,
   Marker,
   MediaAsset,
@@ -22,6 +23,7 @@ import type {
 } from '@/types';
 import {
   DEFAULT_IMAGE_DURATION,
+  DEFAULT_COLOR_DURATION,
   DEFAULT_TEXT_DURATION,
   MIN_CLIP_DURATION,
   createClip,
@@ -40,6 +42,7 @@ import {
   rippleDeleteClip,
   duplicateClip,
   findClip,
+  packSubtitles,
   projectDuration,
   removeTrack,
   setClipSpeed,
@@ -47,13 +50,28 @@ import {
   trackReferences,
   trimClipEnd,
   trimClipStart,
+  rippleTrimEnd,
+  rippleTrimStart,
   moveClip,
+  splitInsertStillFrame,
+  shiftTracksAfterCut,
+  previousAdjacentClip,
+  findMainVideoTrack,
+  collectLinkMembers,
+  collectSourceClipIds,
+  applyClipSource,
+  clampSnapPx,
+  zOrder,
+  type SnapAlign,
 } from '@/timeline/ops';
-import { DEFAULT_TRANSITION_DURATION, canAcceptTransition, transitionName } from '@/timeline/transitions';
+import { DEFAULT_TRANSITION_DURATION, canAcceptTransition, clampTransitionDuration, transitionName } from '@/timeline/transitions';
 import { clearAutosave, writeAutosave } from '@/io/autosave';
+import { jumpToSnapshot, makeHistoryEntry } from '@/timeline/history';
+import type { HistoryEntry } from '@/timeline/history';
+import { cancelTask, clearFinished, createTask } from '@/export/queue';
+import type { ExportTask } from '@/export/queue';
 
 const SETTINGS_KEY = 'okvideo:settings';
-const HISTORY_LIMIT = 80;
 const AUTOSAVE_DELAY = 900;
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -81,14 +99,36 @@ export type DialogName =
   | 'splitAudio'
   | 'relink'
   | 'recover'
+  | 'queue'
+  | 'history'
+  | 'welcome'
+  | 'version'
+  | 'merge'
+  | 'convert'
+  | 'thumb'
+  | 'batchReplace'
   | null;
 
 const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   snap: true,
+  snapStrength: 'medium',
+  snapCustomPx: 8,
   askSplitAudio: true,
   autosave: true,
+  showSafeFrame: false,
+  showGrid: false,
+  showScope: false,
+  historyLimit: 80,
+  useProxy: true,
 };
+
+/** 历史步数钳位到 10–500 */
+function clampHistoryLimit(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 80;
+  return Math.max(10, Math.min(500, Math.round(n)));
+}
 
 function loadSettings(): Settings {
   try {
@@ -101,8 +141,20 @@ function loadSettings(): Settings {
           ? parsed.theme
           : 'dark',
       snap: parsed.snap !== false,
+      snapStrength:
+        parsed.snapStrength === 'low' ||
+        parsed.snapStrength === 'high' ||
+        parsed.snapStrength === 'custom'
+          ? parsed.snapStrength
+          : 'medium',
+      snapCustomPx: clampSnapPx(parsed.snapCustomPx),
       askSplitAudio: parsed.askSplitAudio !== false,
       autosave: parsed.autosave !== false,
+      showSafeFrame: parsed.showSafeFrame === true,
+      showGrid: parsed.showGrid === true,
+      showScope: parsed.showScope === true,
+      historyLimit: clampHistoryLimit(parsed.historyLimit),
+      useProxy: parsed.useProxy !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -133,6 +185,8 @@ export function applyTheme(mode: Settings['theme']): void {
   document.documentElement.dataset.theme = resolveTheme(mode);
 }
 
+export type WorkTab = 'capture' | 'edit' | 'share' | 'tools';
+
 interface AppState {
   project: Project;
   filePath: string | null;
@@ -143,9 +197,19 @@ interface AppState {
   selection: string[];
   selectedTrackId: string | null;
   assets: MediaAsset[];
+  /** 当前工作区标签（编辑 / 采集 / 工具 / 分享） */
+  activeTab: WorkTab;
+  /** 素材库中当前选中的素材 id */
+  selectedAssetIds: string[];
+  /** 素材库筛选重置信号：自增后素材库回到默认筛选 */
+  assetFilterKey: number;
+  /** 拖拽 / 裁剪吸附命中的对齐参考点（秒），未命中为 null */
+  guideTime: number | null;
+  /** 参考点对齐方式：起点贴参考点 / 末尾贴参考点 */
+  guideAlign: SnapAlign | null;
   settings: Settings;
-  past: Project[];
-  future: Project[];
+  past: HistoryEntry[];
+  future: HistoryEntry[];
   clipboard: Clip[];
   dialog: DialogName;
   notice: string | null;
@@ -154,6 +218,12 @@ interface AppState {
   splitAudioCandidates: MediaAsset[];
   /** 启动时发现、等待用户决定是否恢复的自动保存快照 */
   recovery: AutosaveSnapshot | null;
+  /** 导出队列任务列表 */
+  queueTasks: ExportTask[];
+  /** 后台调度循环是否正在运行 */
+  queueRunning: boolean;
+  /** 请求取消的任务 id 集合（含渲染中），不持久化 */
+  queueCancelled: Set<string>;
 
   setLoadedProject: (loaded: LoadedProject) => void;
   newProject: (input: NewProjectInput) => void;
@@ -170,12 +240,19 @@ interface AppState {
   fitTimeline: (viewportWidth: number) => void;
 
   selectClip: (clipId: string, additive?: boolean) => void;
+  /** 框选 / 批量选中：展开各片段的编组与链接成员；additive 时并入现有选择 */
+  selectMany: (clipIds: string[], additive?: boolean) => void;
   selectTrack: (trackId: string) => void;
   clearSelection: () => void;
 
   setAssets: (assets: MediaAsset[]) => void;
   addAsset: (asset: MediaAsset) => void;
   removeAsset: (assetId: string) => void;
+  renameAsset: (assetId: string, name: string) => void;
+  setActiveTab: (tab: WorkTab) => void;
+  selectAssets: (ids: string[]) => void;
+  bumpAssetFilter: () => void;
+  setGuideTime: (time: number | null, align?: SnapAlign | null) => void;
 
   addTrack: (type: TrackType) => void;
   moveTrack: (trackId: string, direction: -1 | 1) => void;
@@ -190,11 +267,15 @@ interface AppState {
   insertAssetClip: (trackId: string, asset: MediaAsset, start: number) => void;
   addPictureInPicture: (asset: MediaAsset, start: number) => void;
   insertTextClip: (trackId: string, start: number) => void;
+  /** 新建调整图层：其调色作用于时段内下层片段，自身不引入画面 */
+  addAdjustmentClip: (start: number, duration?: number) => void;
   /** 批量导入字幕（SRT / 手工拆分），统一进同一次撤销 */
   addSubtitleCues: (cues: Array<{ start: number; end: number; text: string }>) => void;
   moveClipTo: (clipId: string, desiredStart: number) => void;
-  trimStartTo: (clipId: string, newStart: number) => void;
-  trimEndTo: (clipId: string, newEnd: number) => void;
+  /** 调整叠加片段叠放层级：上移 / 下移 / 置顶 / 置底 */
+  reorderClip: (clipId: string, direction: 'up' | 'down' | 'top' | 'bottom') => void;
+  trimStartTo: (clipId: string, newStart: number, ripple?: boolean) => void;
+  trimEndTo: (clipId: string, newEnd: number, ripple?: boolean) => void;
   splitAtPlayhead: () => void;
   splitSelected: () => void;
   deleteSelected: () => void;
@@ -202,6 +283,10 @@ interface AppState {
   groupSelection: () => void;
   /** 解除当前选中片段所在的编组 */
   ungroupSelection: () => void;
+  /** 把选中的媒体片段建立视音频链接：一起选中、一起移动 */
+  linkSelection: () => void;
+  /** 解除选中片段的视音频链接 */
+  unlinkSelection: () => void;
   /** 波纹删除：删除选中片段并把同轨后续片段左移补齐 */
   rippleDeleteSelected: () => void;
   addMarker: (label?: string) => void;
@@ -221,6 +306,8 @@ interface AppState {
   ) => number;
   /** 把一套字幕样式应用到指定字幕片段；不传 ids 时应用到所有字幕 */
   applySubtitleStyle: (patch: Partial<NonNullable<Clip['text']>>, clipIds?: string[]) => void;
+  /** 一键整理字幕轨，消除硬重叠并保留各自时长；返回被推后调整的条数 */
+  tidySubtitles: () => number;
   /** 设置 / 移除某个拼接处的转场；传 null 表示移除 */
   setTransition: (clipId: string, kind: TransitionKind | null) => void;
   /** 修改已有转场的时长（秒） */
@@ -229,6 +316,12 @@ interface AppState {
   markSourceSilent: (source: string) => void;
   /** 把若干缺失片段重新指向新素材 */
   relinkClips: (clipIds: string[], asset: MediaAsset) => void;
+  /** 替换单个媒体片段的源素材，保留位置 / 变换 / 滤镜 / 关键帧等属性 */
+  replaceClip: (clipId: string, asset: MediaAsset, linkSameSource?: boolean) => void;
+  /** 在 cutTime 处切开片段并插入一段静帧，后半段与后续片段后移撑开 */
+  insertStillFrameClip: (clipId: string, cutTime: number, asset: MediaAsset, stillDur: number) => void;
+  /** 插入片头 / 片尾纯色占位段；片头撑开全轨，片尾追加到主轨末尾 */
+  addBookendClip: (side: 'lead' | 'tail') => void;
 
   setRecovery: (snapshot: AutosaveSnapshot | null) => void;
   recoverAutosave: () => void;
@@ -238,6 +331,8 @@ interface AppState {
 
   undo: () => void;
   redo: () => void;
+  /** 回跳到历史栈 past 中指定索引的快照 */
+  jumpHistory: (index: number) => void;
 
   setTheme: (theme: Settings['theme']) => void;
   setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
@@ -246,6 +341,18 @@ interface AppState {
   setSplitAudioCandidates: (assets: MediaAsset[]) => void;
   setNotice: (notice: string | null) => void;
   setBusy: (busy: string | null) => void;
+
+  /** 把一个工程快照 + 导出选项加入队列，返回任务 id */
+  enqueueExport: (project: Project, options: ExportOptions) => string;
+  /** 重新排队失败 / 已取消的任务 */
+  retryQueueTask: (taskId: string) => void;
+  /** 取消待渲染任务（渲染中 / 已完成不可回退） */
+  cancelQueueTask: (taskId: string) => void;
+  /** 清理已结束任务 */
+  clearFinishedQueue: () => void;
+  setQueueTasks: (tasks: ExportTask[]) => void;
+  /** 启动后台串行调度；已有调度在跑时不重入 */
+  startQueueRender: () => Promise<void>;
 }
 
 export const useAppStore = create<AppState>((set, get) => {
@@ -272,26 +379,27 @@ export const useAppStore = create<AppState>((set, get) => {
     }, AUTOSAVE_DELAY);
   };
 
-  /** 提交一个新的工程快照，并压入历史栈 */
-  const commit = (next: Project) => {
-    const past = [...get().past, get().project].slice(-HISTORY_LIMIT);
+  /** 提交一个新的工程快照，并压入历史栈；`label` 为操作类型名，缺省用快照摘要 */
+  const commit = (next: Project, label?: string) => {
+    const limit = get().settings.historyLimit;
+    const past = [...get().past, makeHistoryEntry(get().project, Date.now(), label)].slice(-limit);
     set({ project: { ...next, modified: true }, past, future: [] });
     scheduleAutosave();
   };
 
   /** 复制当前工程 → 交给 fn 修改 → 提交 */
-  const mutate = (fn: (project: Project) => void) => {
+  const mutate = (fn: (project: Project) => void, label?: string) => {
     const draft: Project = structuredClone(get().project);
     fn(draft);
-    commit(draft);
+    commit(draft, label);
   };
 
   /** 找到片段所在轨道并执行一个操作 */
-  const withClip = (clipId: string, fn: (track: Track, clip: Clip) => void) => {
+  const withClip = (clipId: string, fn: (track: Track, clip: Clip) => void, label?: string) => {
     mutate((project) => {
       const found = findClip(project, clipId);
       if (found) fn(found.track, found.clip);
-    });
+    }, label);
   };
 
   const ensureSelection = () => {
@@ -312,6 +420,19 @@ export const useAppStore = create<AppState>((set, get) => {
     return ids.length ? ids : [clipId];
   };
 
+  /** 同一视音频链接的全部片段 id；未链接时只返回自己 */
+  const linkIdsOf = (project: Project, clipId: string): string[] => {
+    const found = findClip(project, clipId);
+    if (!found?.clip.linkId) return [clipId];
+    const ids: string[] = [];
+    for (const track of project.tracks) {
+      for (const clip of track.clips) {
+        if (clip.linkId === found.clip.linkId) ids.push(clip.id);
+      }
+    }
+    return ids.length ? ids : [clipId];
+  };
+
   return {
     project: createProject('未命名工程', 1920, 1080, 30),
     filePath: null,
@@ -322,6 +443,11 @@ export const useAppStore = create<AppState>((set, get) => {
     selection: [],
     selectedTrackId: null,
     assets: [],
+    activeTab: 'edit',
+    selectedAssetIds: [],
+    assetFilterKey: 0,
+    guideTime: null,
+    guideAlign: null,
     settings: loadSettings(),
     past: [],
     future: [],
@@ -331,6 +457,9 @@ export const useAppStore = create<AppState>((set, get) => {
     busy: null,
     splitAudioCandidates: [],
     recovery: null,
+    queueTasks: [],
+    queueRunning: false,
+    queueCancelled: new Set<string>(),
 
     setLoadedProject: (loaded) => {
       cancelAutosaveTimer();
@@ -343,6 +472,9 @@ export const useAppStore = create<AppState>((set, get) => {
         playing: false,
         selection: [],
         selectedTrackId: loaded.project.tracks[0]?.id ?? null,
+        selectedAssetIds: [],
+        guideTime: null,
+    guideAlign: null,
         past: [],
         future: [],
         recovery: null,
@@ -368,6 +500,9 @@ export const useAppStore = create<AppState>((set, get) => {
         past: [],
         future: [],
         assets: [],
+        selectedAssetIds: [],
+        guideTime: null,
+    guideAlign: null,
         recovery: null,
       });
     },
@@ -421,13 +556,28 @@ export const useAppStore = create<AppState>((set, get) => {
     selectClip: (clipId, additive) =>
       set((state) => {
         const found = findClip(state.project, clipId);
-        const members = groupIdsOf(state.project, clipId);
+        const members = [...new Set([...groupIdsOf(state.project, clipId), ...linkIdsOf(state.project, clipId)])];
         const selection = additive
           ? state.selection.includes(clipId)
             ? state.selection.filter((id) => !members.includes(id))
             : [...state.selection.filter((id) => !members.includes(id)), ...members]
           : members;
         return { selection, selectedTrackId: found?.track.id ?? state.selectedTrackId };
+      }),
+
+    selectMany: (clipIds, additive) =>
+      set((state) => {
+        const expanded = new Set<string>();
+        for (const id of clipIds) {
+          for (const member of [...groupIdsOf(state.project, id), ...linkIdsOf(state.project, id)]) {
+            expanded.add(member);
+          }
+        }
+        const unique = [...expanded];
+        const selection = additive
+          ? [...new Set([...state.selection, ...unique])]
+          : unique;
+        return { selection };
       }),
 
     selectTrack: (trackId) => set({ selectedTrackId: trackId }),
@@ -437,7 +587,20 @@ export const useAppStore = create<AppState>((set, get) => {
     setAssets: (assets) => set({ assets }),
     addAsset: (asset) => set((state) => ({ assets: [...state.assets, asset] })),
     removeAsset: (assetId) =>
-      set((state) => ({ assets: state.assets.filter((asset) => asset.id !== assetId) })),
+      set((state) => ({
+        assets: state.assets.filter((asset) => asset.id !== assetId),
+        selectedAssetIds: state.selectedAssetIds.filter((id) => id !== assetId),
+      })),
+    renameAsset: (assetId, name) =>
+      set((state) => ({
+        assets: state.assets.map((asset) =>
+          asset.id === assetId ? { ...asset, name } : asset,
+        ),
+      })),
+    setActiveTab: (tab) => set({ activeTab: tab }),
+    selectAssets: (ids) => set({ selectedAssetIds: ids }),
+    bumpAssetFilter: () => set((state) => ({ assetFilterKey: state.assetFilterKey + 1 })),
+    setGuideTime: (time, align) => set({ guideTime: time, guideAlign: align ?? null }),
 
     addTrack: (type) =>
       mutate((project) => {
@@ -611,6 +774,20 @@ export const useAppStore = create<AppState>((set, get) => {
         set({ selection: [clip.id], selectedTrackId: track.id });
       }),
 
+    addAdjustmentClip: (start, duration) =>
+      mutate((project) => {
+        let track = project.tracks.find((item) => item.type === 'overlay' && !item.locked);
+        if (!track) track = insertTrack(project, 'overlay');
+        const clip = createClip({
+          kind: 'adjust',
+          name: '调整图层',
+          duration: duration ?? DEFAULT_COLOR_DURATION,
+          start: Math.max(0, start),
+        });
+        insertClip(track, clip, Math.max(0, start));
+        set({ selection: [clip.id], selectedTrackId: track.id });
+      }),
+
     addSubtitleCues: (cues) =>
       mutate((project) => {
         if (!cues.length) return;
@@ -640,14 +817,16 @@ export const useAppStore = create<AppState>((set, get) => {
       const state = get();
       const found = findClip(state.project, clipId);
       if (!found || found.track.locked) return;
-      if (!found.clip.groupId) {
+      const hasGroup = !!found.clip.groupId;
+      const hasLink = !!found.clip.linkId;
+      if (!hasGroup && !hasLink) {
         withClip(clipId, (track, clip) => {
           if (track.locked) return;
           moveClip(track, clip.id, desiredStart);
-        });
+        }, '移动片段');
         return;
       }
-      // 编组移动：所有成员保持相对位置，整体不能越过时间线 0 点
+      // 编组 / 链接整体移动：成员保持相对位置，整体不能越过时间线 0 点
       const draft: Project = structuredClone(state.project);
       const anchor = findClip(draft, clipId);
       if (!anchor) return;
@@ -655,7 +834,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const members: Array<{ track: Track; clip: Clip }> = [];
       for (const track of draft.tracks) {
         for (const clip of track.clips) {
-          if (clip.groupId === anchor.clip.groupId && !track.locked) members.push({ track, clip });
+          const sameGroup = hasGroup && clip.groupId === anchor.clip.groupId;
+          const sameLink = hasLink && clip.linkId === anchor.clip.linkId;
+          if ((sameGroup || sameLink) && !track.locked) members.push({ track, clip });
         }
       }
       if (!members.length) return;
@@ -669,17 +850,54 @@ export const useAppStore = create<AppState>((set, get) => {
       commit(draft);
     },
 
-    trimStartTo: (clipId, newStart) =>
-      withClip(clipId, (track, clip) => {
-        if (track.locked) return;
-        trimClipStart(track, clip.id, newStart);
-      }),
+    reorderClip: (clipId, direction) => {
+      const found = findClip(get().project, clipId);
+      if (!found) return;
+      if (found.track.type !== 'overlay') return;
+      if (found.clip.kind !== 'video' && found.clip.kind !== 'image') return;
 
-    trimEndTo: (clipId, newEnd) =>
+      mutate((project) => {
+        const sequence = project.tracks
+          .filter((track) => track.type === 'overlay')
+          .flatMap((track) => track.clips)
+          .filter((clip) => (clip.kind === 'video' || clip.kind === 'image') && !clip.missing)
+          .sort((a, b) => zOrder(a) - zOrder(b) || a.start - b.start);
+        const index = sequence.findIndex((clip) => clip.id === clipId);
+        if (index < 0) return;
+
+        if (direction === 'top') {
+          const max = Math.max(0, ...sequence.map(zOrder));
+          sequence[index].zIndex = max + 1;
+          return;
+        }
+        if (direction === 'bottom') {
+          const min = Math.min(0, ...sequence.map(zOrder));
+          sequence[index].zIndex = min - 1;
+          return;
+        }
+        // 升序序列里：index+1 在上方，index-1 在下方
+        const neighbor = direction === 'up' ? sequence[index + 1] : sequence[index - 1];
+        if (!neighbor) return;
+        const currentOrder = zOrder(sequence[index]);
+        const neighborOrder = zOrder(neighbor);
+        sequence[index].zIndex = neighborOrder;
+        neighbor.zIndex = currentOrder;
+      });
+    },
+
+    trimStartTo: (clipId, newStart, ripple) =>
       withClip(clipId, (track, clip) => {
         if (track.locked) return;
-        trimClipEnd(track, clip.id, newEnd);
-      }),
+        if (ripple) rippleTrimStart(track, clip.id, newStart);
+        else trimClipStart(track, clip.id, newStart);
+      }, ripple ? '波纹裁剪起点' : '裁剪起点'),
+
+    trimEndTo: (clipId, newEnd, ripple) =>
+      withClip(clipId, (track, clip) => {
+        if (track.locked) return;
+        if (ripple) rippleTrimEnd(track, clip.id, newEnd);
+        else trimClipEnd(track, clip.id, newEnd);
+      }, ripple ? '波纹裁剪终点' : '裁剪终点'),
     splitAtPlayhead: () => {
       const { playhead, project } = get();
       let changed = false;
@@ -692,7 +910,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (target && splitClip(track, target.id, playhead)) changed = true;
       }
       if (changed) {
-        commit(draft);
+        commit(draft, '分割片段');
         set({ selection: [] });
       }
     },
@@ -710,7 +928,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (!found || found.track.locked) continue;
         if (splitClip(found.track, found.clip.id, playhead)) changed = true;
       }
-      if (changed) commit(draft);
+      if (changed) commit(draft, '分割片段');
     },
 
     groupSelection: () => {
@@ -758,18 +976,66 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ notice: `已解除 ${count} 个片段的编组` });
     },
 
+    linkSelection: () => {
+      const selection = ensureSelection();
+      const playable = selection.filter((id) => {
+        const found = findClip(get().project, id);
+        return found && found.clip.kind !== 'text' && found.clip.kind !== 'color';
+      });
+      if (playable.length < 2) {
+        set({ notice: '至少选中两个媒体片段才能建立链接' });
+        return;
+      }
+      const linkId = createId('link');
+      mutate((project) => {
+        for (const clipId of playable) {
+          const found = findClip(project, clipId);
+          if (found) found.clip.linkId = linkId;
+        }
+      });
+      set({ notice: `已链接 ${playable.length} 个片段` });
+    },
+
+    unlinkSelection: () => {
+      const selection = ensureSelection();
+      if (!selection.length) return;
+      const linkIds = new Set<string>();
+      for (const clipId of selection) {
+        const found = findClip(get().project, clipId);
+        if (found?.clip.linkId) linkIds.add(found.clip.linkId);
+      }
+      if (!linkIds.size) {
+        set({ notice: '选中的片段没有建立链接' });
+        return;
+      }
+      let count = 0;
+      mutate((project) => {
+        for (const track of project.tracks) {
+          for (const clip of track.clips) {
+            if (clip.linkId && linkIds.has(clip.linkId)) {
+              delete clip.linkId;
+              count += 1;
+            }
+          }
+        }
+      });
+      set({ notice: `已解除 ${count} 个片段的链接` });
+    },
+
     deleteSelected: () => {
       const selection = ensureSelection();
       if (!selection.length) return;
+      // 连带同一视音频链接的全部成员，不依赖调用前是否已展开选中
+      const memberSet = new Set(collectLinkMembers(get().project, selection));
       let changed = false;
       const draft: Project = structuredClone(get().project);
-      for (const clipId of selection) {
+      for (const clipId of memberSet) {
         const found = findClip(draft, clipId);
         if (!found) continue;
         if (removeClip(found.track, clipId)) changed = true;
       }
       if (changed) {
-        commit(draft);
+        commit(draft, '删除片段');
         set({ selection: [] });
       }
     },
@@ -777,16 +1043,17 @@ export const useAppStore = create<AppState>((set, get) => {
     rippleDeleteSelected: () => {
       const selection = ensureSelection();
       if (!selection.length) return;
+      const memberSet = new Set(collectLinkMembers(get().project, selection));
       let changed = false;
       const draft: Project = structuredClone(get().project);
-      for (const clipId of selection) {
+      for (const clipId of memberSet) {
         const found = findClip(draft, clipId);
         if (!found) continue;
         if (rippleDeleteClip(found.track, clipId)) changed = true;
       }
       if (!changed) return;
       const end = Math.min(projectDuration(draft), get().playhead);
-      commit(draft);
+      commit(draft, '波纹删除');
       set({ selection: [], playhead: Math.max(0, end) });
     },
 
@@ -826,31 +1093,39 @@ export const useAppStore = create<AppState>((set, get) => {
     duplicateSelected: () => {
       const selection = ensureSelection();
       if (!selection.length) return;
+      // 连带复制同一链接的全部成员；副本沿用新 linkId 重新成组
+      const memberSet = new Set(collectLinkMembers(get().project, selection));
       const created: string[] = [];
       const draft: Project = structuredClone(get().project);
       const groupMap = new Map<string, string>();
-      for (const clipId of selection) {
+      const linkMap = new Map<string, string>();
+      for (const clipId of memberSet) {
         const found = findClip(draft, clipId);
         if (!found) continue;
         const copy = duplicateClip(found.track, clipId);
         if (copy) {
-          // 再制出来的片段保留编组关系，但换成新的组 id，避免和原组联动
+          // 再制出来的片段保留编组 / 链接关系，但换成新 id，避免和原组联动
           if (copy.groupId) {
             if (!groupMap.has(copy.groupId)) groupMap.set(copy.groupId, createId('group'));
             copy.groupId = groupMap.get(copy.groupId)!;
+          }
+          if (copy.linkId) {
+            if (!linkMap.has(copy.linkId)) linkMap.set(copy.linkId, createId('link'));
+            copy.linkId = linkMap.get(copy.linkId)!;
           }
           created.push(copy.id);
         }
       }
       if (created.length) {
-        commit(draft);
+        commit(draft, '复制片段');
         set({ selection: created });
       }
     },
 
     copySelected: () => {
       const { selection, project } = get();
-      const clips = selection
+      const memberSet = new Set(collectLinkMembers(project, selection));
+      const clips = [...memberSet]
         .map((clipId) => findClip(project, clipId))
         .filter((found): found is { track: Track; clip: Clip } => found !== null)
         .map((found) => structuredClone(found.clip));
@@ -864,6 +1139,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const created: string[] = [];
       const anchor = Math.min(...clipboard.map((clip) => clip.start));
       const groupMap = new Map<string, string>();
+      const linkMap = new Map<string, string>();
       const trackFor = (clip: Clip): Track | undefined => {
         const preferred = draft.tracks.find((track) => track.id === get().selectedTrackId);
         const type = clip.kind === 'audio' ? 'audio' : clip.kind === 'text' ? 'subtitle' : 'video';
@@ -884,6 +1160,10 @@ export const useAppStore = create<AppState>((set, get) => {
         if (copy.groupId) {
           if (!groupMap.has(copy.groupId)) groupMap.set(copy.groupId, createId('group'));
           copy.groupId = groupMap.get(copy.groupId)!;
+        }
+        if (copy.linkId) {
+          if (!linkMap.has(copy.linkId)) linkMap.set(copy.linkId, createId('link'));
+          copy.linkId = linkMap.get(copy.linkId)!;
         }
         const start = insertClip(track, copy, copy.start);
         copy.start = start;
@@ -952,6 +1232,17 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }),
 
+    tidySubtitles: () => {
+      let adjusted = 0;
+      mutate((project) => {
+        for (const track of project.tracks) {
+          if (track.type !== 'subtitle') continue;
+          adjusted += packSubtitles(track);
+        }
+      });
+      return adjusted;
+    },
+
     setTransition: (clipId, kind) => {
       const found = findClip(get().project, clipId);
       if (!found) return;
@@ -974,7 +1265,8 @@ export const useAppStore = create<AppState>((set, get) => {
     setTransitionDuration: (clipId, duration) => {
       const found = findClip(get().project, clipId);
       if (!found || !found.clip.transition) return;
-      const next = Math.max(0.1, Math.min(3, Number(duration) || DEFAULT_TRANSITION_DURATION));
+      const left = previousAdjacentClip(found.track, found.clip);
+      const next = clampTransitionDuration(left, found.clip, Number(duration));
       withClip(clipId, (_track, clip) => {
         if (clip.transition) clip.transition = { ...clip.transition, duration: next };
       });
@@ -1032,6 +1324,81 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    replaceClip: (clipId, asset, linkSameSource = true) => {
+      let changedCount = 0;
+      mutate((project) => {
+        const found = findClip(project, clipId);
+        if (!found) return;
+        const anchor = found.clip;
+        // 锚点类型不兼容则整段拒绝；兼容后联动所有引用同一旧源的片段
+        const oldSource = anchor.source;
+        if (!applyClipSource(anchor, asset)) return;
+        changedCount += 1;
+        if (!linkSameSource) return;
+        for (const id of collectSourceClipIds(project, oldSource)) {
+          if (id === anchor.id) continue;
+          const other = findClip(project, id);
+          if (other && applyClipSource(other.clip, asset)) changedCount += 1;
+        }
+      }, '替换素材');
+      if (changedCount > 1) {
+        set({ notice: `已联动替换 ${changedCount} 段同素材片段` });
+      } else if (changedCount === 1) {
+        set({ notice: '已替换素材' });
+      }
+    },
+
+    insertStillFrameClip: (clipId, cutTime, asset, stillDur) => {
+      let stillId: string | null = null;
+      mutate((project) => {
+        const found = findClip(project, clipId);
+        if (!found) return;
+        const still = splitInsertStillFrame(found.track, found.clip.id, cutTime, stillDur, {
+          source: asset.path,
+          name: asset.name,
+          sourceDuration: asset.duration,
+        });
+        if (still) shiftTracksAfterCut(project, cutTime, stillDur, found.track.id);
+        stillId = still ? still.id : null;
+      }, '插入静帧');
+      if (stillId) set({ selection: [stillId] });
+    },
+
+    addBookendClip: (side) => {
+      const state = get();
+      const track = findMainVideoTrack(state.project);
+      if (!track) {
+        state.setNotice('没有可用的视频轨道');
+        return;
+      }
+      let clipId: string | null = null;
+      mutate((project) => {
+        const dur = DEFAULT_COLOR_DURATION;
+        let start: number;
+        if (side === 'lead') {
+          // 片头占位：切口在 0，全轨后续片段整体后移撑开
+          shiftTracksAfterCut(project, 0, dur, '');
+          start = 0;
+        } else {
+          start = track.clips.reduce((max, clip) => Math.max(max, clipEnd(clip)), 0);
+        }
+        const clip = createClip({
+          kind: 'color',
+          name: side === 'lead' ? '片头占位' : '片尾占位',
+          color: '#000000',
+          sourceDuration: dur,
+          duration: dur,
+          start,
+        });
+        insertClip(track, clip, start);
+        clipId = clip.id;
+      }, side === 'lead' ? '插入片头占位' : '插入片尾占位');
+      if (clipId) {
+        const owner = get().project.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+        set({ selection: [clipId], selectedTrackId: owner?.id ?? null });
+      }
+    },
+
     setRecovery: (snapshot) => set({ recovery: snapshot }),
 
     recoverAutosave: () => {
@@ -1084,29 +1451,48 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     undo: () => {
-      const { past, project, future } = get();
+      const { past, project, future, settings } = get();
       if (!past.length) return;
-      const previous = past[past.length - 1];
+      const previous = past[past.length - 1].project;
       set({
         project: previous,
         past: past.slice(0, -1),
-        future: [project, ...future].slice(0, HISTORY_LIMIT),
+        future: [makeHistoryEntry(project), ...future].slice(0, settings.historyLimit),
         playing: false,
         selection: [],
+        guideTime: null,
+        guideAlign: null,
       });
       scheduleAutosave();
     },
 
     redo: () => {
-      const { future, project, past } = get();
+      const { future, project, past, settings } = get();
       if (!future.length) return;
-      const next = future[0];
+      const next = future[0].project;
       set({
         project: next,
         future: future.slice(1),
-        past: [...past, project].slice(-HISTORY_LIMIT),
+        past: [...past, makeHistoryEntry(project)].slice(-settings.historyLimit),
         playing: false,
         selection: [],
+        guideTime: null,
+        guideAlign: null,
+      });
+      scheduleAutosave();
+    },
+
+    jumpHistory: (index) => {
+      const { past, future, project, settings } = get();
+      const result = jumpToSnapshot(past, future, project, index);
+      set({
+        project: result.project,
+        past: result.past,
+        future: result.future.slice(0, settings.historyLimit),
+        playing: false,
+        selection: [],
+        guideTime: null,
+        guideAlign: null,
       });
       scheduleAutosave();
     },
@@ -1134,6 +1520,63 @@ export const useAppStore = create<AppState>((set, get) => {
     setSplitAudioCandidates: (assets) => set({ splitAudioCandidates: assets }),
     setNotice: (notice) => set({ notice }),
     setBusy: (busy) => set({ busy }),
+
+    enqueueExport: (project, options) => {
+      const task = createTask(project, options);
+      set({ queueTasks: [...get().queueTasks, task] });
+      return task.id;
+    },
+    retryQueueTask: (taskId) => {
+      const cancelled = new Set(get().queueCancelled);
+      cancelled.delete(taskId);
+      set({
+        queueCancelled: cancelled,
+        queueTasks: get().queueTasks.map((task) =>
+          task.id === taskId && (task.status === 'failed' || task.status === 'canceled')
+            ? { ...task, status: 'queued' as const, progress: 0, error: undefined, outputPath: undefined }
+            : task,
+        ),
+      });
+    },
+    cancelQueueTask: (taskId) => {
+      const target = get().queueTasks.find((task) => task.id === taskId);
+      const cancelled = new Set(get().queueCancelled);
+      if (target?.status === 'rendering') {
+        cancelled.add(taskId);
+        set({ queueCancelled: cancelled });
+        return;
+      }
+      set({ queueTasks: cancelTask(get().queueTasks, taskId), queueCancelled: cancelled });
+    },
+    clearFinishedQueue: () => set({ queueTasks: clearFinished(get().queueTasks) }),
+    setQueueTasks: (tasks) => set({ queueTasks: tasks }),
+    startQueueRender: async () => {
+      if (get().queueRunning) return;
+      set({ queueRunning: true });
+      try {
+        const [{ runQueue }, { exportProject }] = await Promise.all([
+          import('@/export/queueRunner'),
+          import('@/export/exportMedia'),
+        ]);
+        const final = await runQueue(
+          get().queueTasks,
+          (task, callbacks) => exportProject(task.project, task.options, callbacks),
+          {
+            onTasks: (tasks) => {
+              const cancelled = new Set(get().queueCancelled);
+              for (const task of tasks) {
+                if (task.status !== 'rendering' && task.status !== 'queued') cancelled.delete(task.id);
+              }
+              set({ queueTasks: tasks, queueCancelled: cancelled });
+            },
+            isCancelled: (id) => get().queueCancelled.has(id),
+          },
+        );
+        set({ queueTasks: final });
+      } finally {
+        set({ queueRunning: false });
+      }
+    },
   };
 });
 
