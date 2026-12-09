@@ -208,8 +208,8 @@ export function isMediaClip(clip: Clip): boolean {
 }
 
 /** 计算一条轨道上还能放下的空区间：[起点, 最晚起点] */
-function freeRanges(track: Track, duration: number, ignoreId?: string): [number, number][] {
-  const others = sortedClips(track).filter((clip) => clip.id !== ignoreId);
+function freeRanges(track: Track, duration: number, ignore: Set<string>): [number, number][] {
+  const others = sortedClips(track).filter((clip) => !ignore.has(clip.id));
   const ranges: [number, number][] = [];
   let cursor = 0;
   for (const clip of others) {
@@ -231,9 +231,10 @@ export function resolveStart(
   track: Track,
   duration: number,
   desiredStart: number,
-  ignoreId?: string,
+  ignoreIds?: string[] | Set<string>,
 ): number {
-  const ranges = freeRanges(track, duration, ignoreId);
+  const ignore = ignoreIds instanceof Set ? ignoreIds : new Set(ignoreIds ?? []);
+  const ranges = freeRanges(track, duration, ignore);
   const desired = Math.max(0, desiredStart);
 
   for (const [from, to] of ranges) {
@@ -269,11 +270,18 @@ export function addClip(track: Track, clip: Clip, desiredStart?: number): number
   return start;
 }
 
-/** 移动片段；返回最终起点 */
-export function moveClip(track: Track, clipId: string, desiredStart: number): number {
+/** 移动片段；返回最终起点。ignoreIds 内的片段视为随组整体平移，不参与重叠避让 */
+export function moveClip(
+  track: Track,
+  clipId: string,
+  desiredStart: number,
+  ignoreIds?: string[],
+): number {
   const clip = track.clips.find((item) => item.id === clipId);
   if (!clip || track.locked) return clip?.start ?? 0;
-  const start = resolveStart(track, clipDuration(clip), desiredStart, clipId);
+  const ignore = new Set(ignoreIds ?? []);
+  ignore.add(clipId);
+  const start = resolveStart(track, clipDuration(clip), desiredStart, ignore);
   clip.start = start;
   return start;
 }

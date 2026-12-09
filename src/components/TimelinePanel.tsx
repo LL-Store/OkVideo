@@ -36,6 +36,26 @@ const TRACK_ICON: Record<Track['type'], 'film' | 'layers' | 'text' | 'music'> = 
   audio: 'music',
 };
 
+/** 不同链接组的区分色：同一 linkId 稳定落到同一颜色，不同组尽量错开 */
+const LINK_PALETTE = [
+  '#2d8ceb',
+  '#e8833a',
+  '#3fa66a',
+  '#9b6dd6',
+  '#2bb3b3',
+  '#d6608a',
+  '#c9a227',
+  '#6b8fd6',
+];
+
+function linkGroupColor(linkId: string): string {
+  let hash = 0;
+  for (let i = 0; i < linkId.length; i += 1) {
+    hash = (hash * 31 + linkId.charCodeAt(i)) >>> 0;
+  }
+  return LINK_PALETTE[hash % LINK_PALETTE.length];
+}
+
 /** 右键菜单不超出视口：低轨道右键时向上翻，保证整张菜单可见 */
 function clampMenuPosition(x: number, y: number, width: number, height: number) {
   return {
@@ -150,6 +170,7 @@ function ClipView({
   const start = preview?.start ?? clip.start;
   const duration = preview?.duration ?? clipDuration(clip);
   const width = Math.max(6, duration * zoom);
+  const linkColor = clip.linkId ? linkGroupColor(clip.linkId) : undefined;
 
   const clipClass =
     track.type === 'overlay'
@@ -281,10 +302,17 @@ function ClipView({
         clip.missing ? styles.clipMissing : '',
         track.locked ? styles.clipLocked : '',
         clip.groupId ? styles.clipGrouped : '',
+        clip.linkId ? styles.clipLinked : '',
       ]
         .filter(Boolean)
         .join(' ')}
-      style={{ left: (start + rippleShift) * zoom, width }}
+      style={{
+        left: (start + rippleShift) * zoom,
+        width,
+        ...(linkColor
+          ? { borderColor: linkColor, boxShadow: `inset 0 1.5px 0 ${linkColor}` }
+          : {}),
+      }}
       onPointerDown={(event) => begin(event, 'move')}
       onPointerMove={move}
       onPointerUp={end}
@@ -315,6 +343,15 @@ function ClipView({
         {clip.name}
       </span>
       <span className={styles.clipTime}>{formatTimecode(duration)}</span>
+      {clip.linkId ? (
+        <span
+          className={styles.clipLinkBadge}
+          style={linkColor ? { background: linkColor } : undefined}
+          title="已建立视音频链接：选中、移动时与链接片段一起联动"
+        >
+          <Icon name="link" size={10} />
+        </span>
+      ) : null}
       <div
         className={`${styles.handle} ${styles.handleLeft}`}
         onPointerDown={(event) => begin(event, 'trimStart')}

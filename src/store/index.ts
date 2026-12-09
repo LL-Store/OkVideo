@@ -840,12 +840,13 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }
       if (!members.length) return;
+      const memberIds = members.map((item) => item.clip.id);
       const minStart = Math.min(...members.map((item) => item.clip.start));
       const safeDelta = Math.max(delta, -minStart);
       members.sort((a, b) => (safeDelta >= 0 ? a.clip.start - b.clip.start : b.clip.start - a.clip.start));
       for (const item of members) {
         const current = findClip(draft, item.clip.id);
-        if (current) moveClip(current.track, current.clip.id, current.clip.start + safeDelta);
+        if (current) moveClip(current.track, current.clip.id, current.clip.start + safeDelta, memberIds);
       }
       commit(draft);
     },

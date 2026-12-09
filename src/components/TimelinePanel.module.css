@@ -608,6 +608,25 @@
   opacity: 0.8;
 }
 
+/* 已建立视音频链接：顶部一条 accent 细线 + 右上角链条角标，与左上角「组」标识区分 */
+.clipLinked {
+  box-shadow: inset 0 1.5px 0 var(--accent);
+}
+
+.clipLinkBadge {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  pointer-events: none;
+}
+
 .clipMissing {
   background: repeating-linear-gradient(
     -45deg,
