@@ -3,7 +3,9 @@
 import './styles/tokens.css';
 import './styles/global.css';
 import { createRoot } from 'react-dom/client';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { App } from './App';
+import { isNative } from './io/native';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('#root not found');
@@ -20,3 +22,10 @@ document.addEventListener(
 );
 
 createRoot(root).render(<App />);
+
+/** 桌面版启动后把窗口摆到当前显示器中央（覆盖系统默认的级联位置）。 */
+if (isNative()) {
+  window.setTimeout(() => {
+    void getCurrentWindow().center().catch(() => undefined);
+  }, 0);
+}

@@ -1,0 +1,372 @@
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--tabs-h);
+  padding: 0 10px;
+  background: var(--chrome-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  height: 24px;
+  padding: 0 16px;
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: var(--fz-sm);
+}
+
+.tab:hover {
+  background: var(--hover);
+}
+
+.tabActive {
+  background: var(--accent);
+  color: #fff;
+}
+
+.tabsHint {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
+.panel {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--panel-2);
+}
+
+.card {
+  max-width: 520px;
+  padding: 22px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--text-2);
+  line-height: 1.7;
+}
+
+.card h2 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.card p {
+  margin: 0;
+  font-size: var(--fz-sm);
+}
+
+.note {
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.summary div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-2);
+}
+
+.summary span {
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
+.summary strong {
+  color: var(--text);
+  font-weight: 500;
+  font-size: var(--fz-sm);
+  word-break: break-all;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #fff;
+  font-size: var(--fz-sm);
+}
+
+.primary:hover {
+  background: var(--button-primary-hover);
+}
+
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 4px;
+  background: var(--button);
+  color: var(--text);
+  font-size: var(--fz-sm);
+}
+
+.secondary:hover {
+  background: var(--button-hover);
+}
+
+.link {
+  align-self: flex-start;
+  color: var(--link);
+  font-size: var(--fz-xs);
+}
+
+/* ---------- 捕获面板 ---------- */
+
+.capturePanel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--panel-2);
+}
+
+.captureMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+}
+
+.captureStage {
+  position: relative;
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--stage-border);
+}
+
+.captureVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+.capturePlaceholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: var(--fz-sm);
+}
+
+.audioPreview {
+  width: min(460px, 86%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.audioPreview audio {
+  width: 100%;
+}
+
+.recBadge {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: var(--fz-xs);
+  letter-spacing: 0.5px;
+}
+
+.recBadge i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e5484d;
+  animation: recBlink 1s steps(2, start) infinite;
+}
+
+@keyframes recBlink {
+  to {
+    opacity: 0.25;
+  }
+}
+
+.captureBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+}
+
+.captureModes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--field);
+  border: 1px solid var(--field-border);
+}
+
+.captureMode {
+  height: 24px;
+  padding: 0 12px;
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: var(--fz-sm);
+}
+
+.captureMode:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.captureMode:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.captureModeActive {
+  background: var(--active);
+  color: var(--text-strong);
+}
+
+.captureSelect {
+  flex: 1;
+  min-width: 0;
+  max-width: 280px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--field);
+  border: 1px solid var(--field-border);
+  color: var(--text);
+}
+
+.recordButton {
+  height: 28px;
+  padding: 0 16px;
+  border-radius: 4px;
+  background: #cf3b3f;
+  color: #fff;
+  font-size: var(--fz-sm);
+}
+
+.recordButton:hover:not(:disabled) {
+  background: #e0454a;
+}
+
+.recordButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.recordButtonStop {
+  background: #3d3d3d;
+  border: 1px solid #666;
+}
+
+.captureElapsed {
+  font-family: var(--mono);
+  font-size: var(--fz-xs);
+  color: var(--text-3);
+  min-width: 46px;
+  text-align: right;
+}
+
+.captureError {
+  padding: 7px 10px;
+  border-radius: 4px;
+  background: rgba(229, 72, 77, 0.12);
+  border: 1px solid rgba(229, 72, 77, 0.45);
+  color: #ff8b8f;
+  font-size: var(--fz-xs);
+  line-height: 1.6;
+}
+
+.captureSide {
+  flex: 0 0 290px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 16px;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: var(--fz-sm);
+  line-height: 1.7;
+  overflow-y: auto;
+}
+
+.captureSide h2 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.captureSide p {
+  margin: 0;
+}
+
+.captureSide ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
+.captureSide li {
+  margin-bottom: 5px;
+}

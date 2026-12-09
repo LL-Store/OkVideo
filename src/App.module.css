@@ -12,12 +12,31 @@
   background: var(--panel-2);
 }
 
-/* 尚未接入的面板先用占位块占住位置 */
-.placeholder {
-  flex: 1;
+/* 时间线分隔条：上下拖动改高度，双击恢复默认 */
+.splitter {
+  flex: none;
+  height: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-3);
-  font-size: 12px;
+  cursor: ns-resize;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  touch-action: none;
+  user-select: none;
+}
+
+.splitterGrip {
+  width: 54px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--line);
+  transition: background 0.15s ease, width 0.15s ease;
+}
+
+.splitter:hover .splitterGrip,
+.splitterActive .splitterGrip {
+  width: 76px;
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 45%, transparent);
 }
