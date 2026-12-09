@@ -14,6 +14,7 @@ import { remove } from '@tauri-apps/plugin-fs';
 import { normalizeKeyframes as normalizeClipKeyframes } from '../timeline/keyframes.ts';
 import { normalizeVolumeKeyframes } from '../timeline/volumeKeyframes.ts';
 import type {
+  BlendMode,
   Clip,
   ClipAudioFilter,
   ClipChromaKey,
@@ -28,6 +29,7 @@ import type {
   LoadedProject,
   MediaAsset,
   Project,
+  SerializeMediaEntry,
   SerializeResult,
   Track,
   TrackType,
@@ -35,7 +37,20 @@ import type {
 import { PROJECT_FORMAT, PROJECT_VERSION } from '@/types';
 import { TRACK_TYPE_LABEL, defaultAudioFilter, defaultFilter, defaultText, defaultTransform } from '@/constants';
 import { clipDuration } from '@/timeline/ops';
-import { cacheRoot, ensureDir, joinPath, pathExists, readBinary, writeBinary } from './native';
+import {
+  baseName,
+  cacheRoot,
+  dirName,
+  ensureDir,
+  isNative,
+  joinPath,
+  listenSaveProgress,
+  openProjectStream,
+  pathExists,
+  readBinary,
+  saveProjectStream,
+  writeBinary,
+} from './native';
 
 export const PROJECT_FILE_NAME = 'project.json';
 export const MEDIA_DIR = 'media';
@@ -69,6 +84,9 @@ interface SerializedClip {
   /** 与前一相邻片段的转场（拼接点在本片段起点） */
   transition?: ClipTransition;
   groupId?: string;
+  linkId?: string;
+  zIndex?: number;
+  blend?: BlendMode;
 }
 
 interface SerializedTrack {
@@ -137,7 +155,53 @@ function normalizeFilter(raw: Partial<ClipFilter> | undefined): ClipFilter {
     ...(raw ?? {}),
     temperature: Math.max(-100, Math.min(100, clampNumber(raw?.temperature, 0))),
     tint: Math.max(-100, Math.min(100, clampNumber(raw?.tint, 0))),
+    balanceShadow: Math.max(-100, Math.min(100, clampNumber(raw?.balanceShadow, 0))),
+    balanceMid: Math.max(-100, Math.min(100, clampNumber(raw?.balanceMid, 0))),
+    balanceHighlight: Math.max(-100, Math.min(100, clampNumber(raw?.balanceHighlight, 0))),
+    hue: Math.max(-180, Math.min(180, clampNumber(raw?.hue, 0))),
+    hslColor:
+      raw?.hslColor === 'r' || raw?.hslColor === 'y' || raw?.hslColor === 'g' ||
+      raw?.hslColor === 'c' || raw?.hslColor === 'b' || raw?.hslColor === 'm'
+        ? raw.hslColor
+        : undefined,
+    hslSaturation: Math.max(-100, Math.min(100, clampNumber(raw?.hslSaturation, 0))),
+    hslLightness: Math.max(-100, Math.min(100, clampNumber(raw?.hslLightness, 0))),
+    hslHue: Math.max(-180, Math.min(180, clampNumber(raw?.hslHue, 0))),
     gamma: Math.max(0.2, Math.min(3, clampNumber(raw?.gamma, 1))),
+    blur: Math.max(0, Math.min(20, clampNumber(raw?.blur, 0))),
+    glow: Math.max(0, Math.min(100, clampNumber(raw?.glow, 0))),
+    sharpen: Math.max(0, Math.min(100, clampNumber(raw?.sharpen, 0))),
+    grain: Math.max(0, Math.min(100, clampNumber(raw?.grain, 0))),
+    denoise: Math.max(0, Math.min(100, clampNumber(raw?.denoise, 0))),
+    denoiseChroma: Math.max(0, Math.min(100, clampNumber(raw?.denoiseChroma, 0))),
+    denoiseStrong: raw?.denoiseStrong === true,
+    bm3d: raw?.bm3d === true,
+    deband: raw?.deband === true,
+    deblock: raw?.deblock === true,
+    deblockWeak: raw?.deblockWeak === true,
+    deinterlace: raw?.deinterlace === true,
+    lensDistort: Math.max(-100, Math.min(100, clampNumber(raw?.lensDistort ?? 0, 0))),
+    lensK2: Math.max(-100, Math.min(100, clampNumber(raw?.lensK2 ?? 0, 0))),
+    chromaDenoise: raw?.chromaDenoise === true,
+    gradfun: raw?.gradfun === true,
+    temporalDenoise: raw?.temporalDenoise === true,
+    glitch: Math.max(0, Math.min(100, clampNumber(raw?.glitch, 0))),
+    vignette: Math.max(0, Math.min(100, clampNumber(raw?.vignette, 0))),
+    pixelize: Math.max(0, Math.min(100, clampNumber(raw?.pixelize, 0))),
+    posterize: Math.max(0, Math.min(100, clampNumber(raw?.posterize, 0))),
+    motionBlur: Math.max(0, Math.min(100, clampNumber(raw?.motionBlur, 0))),
+    negative: raw?.negative === true,
+    blackWhite: raw?.blackWhite === true,
+    cas: Math.max(0, Math.min(100, clampNumber(raw?.cas, 0))),
+    tmedian: Math.max(0, Math.min(100, clampNumber(raw?.tmedian, 0))),
+    edgeBlur: Math.max(0, Math.min(100, clampNumber(raw?.edgeBlur, 0))),
+    trail: Math.max(0, Math.min(100, clampNumber(raw?.trail, 0))),
+    autoContrast: Math.max(0, Math.min(100, clampNumber(raw?.autoContrast, 0))),
+    vibrance: Math.max(0, Math.min(100, clampNumber(raw?.vibrance, 0))),
+    autoWhite: raw?.autoWhite === true,
+    deFlicker: raw?.deFlicker === true,
+    colorTemp: Math.max(-100, Math.min(100, clampNumber(raw?.colorTemp ?? 0, 0))),
+    exposure: Math.max(-3, Math.min(3, clampNumber(raw?.exposure ?? 0, 0))),
     ...(typeof raw?.lut === 'string' && raw.lut ? { lut: raw.lut } : { lut: undefined }),
     curves: normalizeCurves(raw?.curves),
   };
@@ -214,6 +278,7 @@ export function serializeProject(
   const usedNames = new Set<string>();
   const pathToInner = new Map<string, string>();
   const mediaFiles: string[] = [];
+  const mediaEntries: SerializeMediaEntry[] = [];
 
   const tracks: SerializedTrack[] = project.tracks.map((track) => ({
     id: track.id,
@@ -273,6 +338,9 @@ export function serializeProject(
         ...(clip.text ? { text: { ...clip.text } } : {}),
         ...(clip.transition ? { transition: { ...clip.transition } } : {}),
         ...(clip.groupId ? { groupId: clip.groupId } : {}),
+        ...(clip.linkId ? { linkId: clip.linkId } : {}),
+        ...(typeof clip.zIndex === 'number' ? { zIndex: clip.zIndex } : {}),
+        ...(clip.blend && clip.blend !== 'normal' ? { blend: clip.blend } : {}),
       };
 
       if (clip.kind === 'text' || clip.kind === 'color' || !clip.source) {
@@ -289,6 +357,7 @@ export function serializeProject(
           inner = `${MEDIA_DIR}/${fileName}`;
           pathToInner.set(clip.source, inner);
           mediaFiles.push(clip.source);
+          mediaEntries.push({ absPath: clip.source, innerPath: inner });
         }
         return { ...base, path: inner, absPath: clip.source };
       }
@@ -316,7 +385,7 @@ export function serializeProject(
     })),
   };
 
-  return { json: JSON.stringify(payload, null, 2), mediaFiles };
+  return { json: JSON.stringify(payload, null, 2), mediaFiles, mediaEntries };
 }
 
 /** 本模块内的相对路径换算（与 io/native 的 relativePath 保持同样规则） */
@@ -384,13 +453,14 @@ export async function parseProject(
         rawClip.kind === 'image' ||
         rawClip.kind === 'audio' ||
         rawClip.kind === 'text' ||
-        rawClip.kind === 'color'
+        rawClip.kind === 'color' ||
+        rawClip.kind === 'adjust'
           ? rawClip.kind
           : 'video';
 
       let source = '';
       let resolved = true;
-      if (kind !== 'text' && kind !== 'color') {
+      if (kind !== 'text' && kind !== 'color' && kind !== 'adjust') {
         const stored = typeof rawClip.path === 'string' ? rawClip.path : '';
         const absFallback = typeof rawClip.absPath === 'string' ? rawClip.absPath : '';
         const candidates: string[] = [];
@@ -449,12 +519,95 @@ export async function parseProject(
                 ...defaultAudioFilter(),
                 ...rawClip.audioFilter,
                 denoise: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.denoise, 0))),
+                denoiseNf: Math.max(-80, Math.min(-20, clampNumber(rawClip.audioFilter.denoiseNf ?? -25, -25))),
                 echo: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.echo, 0))),
+                echoDelay: Math.max(20, Math.min(300, clampNumber(rawClip.audioFilter.echoDelay ?? 40, 40))),
+                echoDecay: Math.max(0.05, Math.min(0.6, clampNumber(rawClip.audioFilter.echoDecay ?? 0.3, 0.3))),
+                echoInGain: Math.max(0, Math.min(1, clampNumber(rawClip.audioFilter.echoInGain ?? 0.8, 0.8))),
+                echoOutGain: Math.max(0, Math.min(1, clampNumber(rawClip.audioFilter.echoOutGain ?? 0.9, 0.9))),
                 compressor: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.compressor, 0))),
+                compThreshold: Math.max(-60, Math.min(0, clampNumber(rawClip.audioFilter.compThreshold ?? -20, -20))),
+                compAttack: Math.max(1, Math.min(200, clampNumber(rawClip.audioFilter.compAttack ?? 20, 20))),
+                compRelease: Math.max(10, Math.min(1000, clampNumber(rawClip.audioFilter.compRelease ?? 250, 250))),
+                compKnee: Math.max(1, Math.min(8, clampNumber(rawClip.audioFilter.compKnee ?? 2, 2))),
                 eqLow: Math.max(-12, Math.min(12, clampNumber(rawClip.audioFilter.eqLow, 0))),
                 eqMid: Math.max(-12, Math.min(12, clampNumber(rawClip.audioFilter.eqMid, 0))),
                 eqHigh: Math.max(-12, Math.min(12, clampNumber(rawClip.audioFilter.eqHigh, 0))),
+                eqLowFreq: Math.max(20, Math.min(500, clampNumber(rawClip.audioFilter.eqLowFreq ?? 250, 250))),
+                eqMidFreq: Math.max(200, Math.min(5000, clampNumber(rawClip.audioFilter.eqMidFreq ?? 1000, 1000))),
+                eqHighFreq: Math.max(1000, Math.min(16000, clampNumber(rawClip.audioFilter.eqHighFreq ?? 4000, 4000))),
+                eqQ: Math.max(0.1, Math.min(5, clampNumber(rawClip.audioFilter.eqQ ?? 1, 1))),
                 normalize: rawClip.audioFilter.normalize === true,
+                speechnorm: rawClip.audioFilter.speechnorm === true,
+                speechExpansion: Math.max(1, Math.min(4, clampNumber(rawClip.audioFilter.speechExpansion ?? 2, 2))),
+                speechCompression: Math.max(1, Math.min(4, clampNumber(rawClip.audioFilter.speechCompression ?? 2, 2))),
+                pitch: Math.max(-12, Math.min(12, clampNumber(rawClip.audioFilter.pitch ?? 0, 0))),
+                highpass: Math.max(0, Math.min(400, clampNumber(rawClip.audioFilter.highpass ?? 0, 0))),
+                lowpass: Math.max(0, Math.min(16000, clampNumber(rawClip.audioFilter.lowpass ?? 0, 0))),
+                bandpass: Math.max(0, Math.min(16000, clampNumber(rawClip.audioFilter.bandpass ?? 0, 0))),
+                bandreject: Math.max(0, Math.min(16000, clampNumber(rawClip.audioFilter.bandreject ?? 0, 0))),
+                bandQ: Math.max(0.1, Math.min(20, clampNumber(rawClip.audioFilter.bandQ ?? 1, 1))),
+                tremolo: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.tremolo ?? 0, 0))),
+                tremoloRate: Math.max(0.1, Math.min(20, clampNumber(rawClip.audioFilter.tremoloRate ?? 5, 5))),
+                tremoloDepth: Math.max(0, Math.min(1, clampNumber(rawClip.audioFilter.tremoloDepth ?? 0.5, 0.5))),
+                limiter: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.limiter ?? 0, 0))),
+                limiterAttack: Math.max(1, Math.min(200, clampNumber(rawClip.audioFilter.limiterAttack ?? 5, 5))),
+                limiterRelease: Math.max(10, Math.min(1000, clampNumber(rawClip.audioFilter.limiterRelease ?? 50, 50))),
+                gate: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.gate ?? 0, 0))),
+                gateThreshold: Math.max(-60, Math.min(-10, clampNumber(rawClip.audioFilter.gateThreshold ?? -30, -30))),
+                gateRatio: Math.max(1, Math.min(10, clampNumber(rawClip.audioFilter.gateRatio ?? 2, 2))),
+                gateAttack: Math.max(1, Math.min(200, clampNumber(rawClip.audioFilter.gateAttack ?? 20, 20))),
+                gateRelease: Math.max(20, Math.min(1000, clampNumber(rawClip.audioFilter.gateRelease ?? 250, 250))),
+                anlmdn: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.anlmdn ?? 0, 0))),
+                anlmdnResearch: Math.max(0.002, Math.min(0.02, clampNumber(rawClip.audioFilter.anlmdnResearch ?? 0.006, 0.006))),
+                declip: rawClip.audioFilter.declip === true,
+                declipW: Math.max(10, Math.min(100, clampNumber(rawClip.audioFilter.declipW ?? 55, 55))),
+                declipO: Math.max(50, Math.min(95, clampNumber(rawClip.audioFilter.declipO ?? 75, 75))),
+                declipT: Math.max(1, Math.min(100, clampNumber(rawClip.audioFilter.declipT ?? 10, 10))),
+                declipM: rawClip.audioFilter.declipM === 1 ? 1 : 0,
+                declipN: Math.max(100, Math.min(9999, clampNumber(rawClip.audioFilter.declipN ?? 1000, 1000))),
+                declick: rawClip.audioFilter.declick === true,
+                declickW: Math.max(10, Math.min(100, clampNumber(rawClip.audioFilter.declickW ?? 55, 55))),
+                declickO: Math.max(50, Math.min(95, clampNumber(rawClip.audioFilter.declickO ?? 75, 75))),
+                declickT: Math.max(1, Math.min(100, clampNumber(rawClip.audioFilter.declickT ?? 2, 2))),
+                declickB: Math.max(0, Math.min(10, clampNumber(rawClip.audioFilter.declickB ?? 2, 2))),
+                declickM: rawClip.audioFilter.declickM === 1 ? 1 : 0,
+                stereoWiden: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.stereoWiden ?? 0, 0))),
+                flanger: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.flanger ?? 0, 0))),
+                flangerSpeed: Math.max(0.1, Math.min(10, clampNumber(rawClip.audioFilter.flangerSpeed ?? 0.5, 0.5))),
+                flangerRegen: Math.max(-95, Math.min(95, clampNumber(rawClip.audioFilter.flangerRegen ?? 0, 0))),
+                flangerDelay: Math.max(0, Math.min(30, clampNumber(rawClip.audioFilter.flangerDelay ?? 0, 0))),
+                flangerShape: rawClip.audioFilter.flangerShape === 1 ? 1 : 0,
+                flangerPhase: Math.max(0, Math.min(360, clampNumber(rawClip.audioFilter.flangerPhase ?? 25, 25))),
+                flangerInterp: rawClip.audioFilter.flangerInterp === 1 ? 1 : 0,
+                bass: Math.max(-12, Math.min(12, clampNumber(rawClip.audioFilter.bass ?? 0, 0))),
+                bassFreq: Math.max(20, Math.min(500, clampNumber(rawClip.audioFilter.bassFreq ?? 100, 100))),
+                treble: Math.max(-12, Math.min(12, clampNumber(rawClip.audioFilter.treble ?? 0, 0))),
+                trebleFreq: Math.max(1000, Math.min(16000, clampNumber(rawClip.audioFilter.trebleFreq ?? 3000, 3000))),
+                wavet: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.wavet ?? 0, 0))),
+                wavetLevels: Math.max(1, Math.min(12, clampNumber(rawClip.audioFilter.wavetLevels ?? 10, 10))),
+                vibrato: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.vibrato ?? 0, 0))),
+                vibratoRate: Math.max(0.1, Math.min(20, clampNumber(rawClip.audioFilter.vibratoRate ?? 5, 5))),
+                vibratoDepth: Math.max(0, Math.min(1, clampNumber(rawClip.audioFilter.vibratoDepth ?? 0.5, 0.5))),
+                chorus: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.chorus ?? 0, 0))),
+                chorusDelay: Math.max(20, Math.min(100, clampNumber(rawClip.audioFilter.chorusDelay ?? 40, 40))),
+                chorusSpeed: Math.max(0.1, Math.min(2, clampNumber(rawClip.audioFilter.chorusSpeed ?? 0.4, 0.4))),
+                chorusInGain: Math.max(0, Math.min(1, clampNumber(rawClip.audioFilter.chorusInGain ?? 0.4, 0.4))),
+                chorusOutGain: Math.max(0, Math.min(1, clampNumber(rawClip.audioFilter.chorusOutGain ?? 0.4, 0.4))),
+                phaser: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.phaser ?? 0, 0))),
+                phaserSpeed: Math.max(0.1, Math.min(2, clampNumber(rawClip.audioFilter.phaserSpeed ?? 0.5, 0.5))),
+                phaserDelay: Math.max(0, Math.min(5, clampNumber(rawClip.audioFilter.phaserDelay ?? 3, 3))),
+                phaserDecay: Math.max(0, Math.min(0.99, clampNumber(rawClip.audioFilter.phaserDecay ?? 0.4, 0.4))),
+                phaserType: rawClip.audioFilter.phaserType === 1 ? 1 : 0,
+                crystalizer: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.crystalizer ?? 0, 0))),
+                deesser: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.deesser ?? 0, 0))),
+                deesserFreq: Math.max(0.01, Math.min(0.95, clampNumber(rawClip.audioFilter.deesserFreq ?? 0.5, 0.5))),
+                deesserMax: Math.max(0, Math.min(1, clampNumber(rawClip.audioFilter.deesserMax ?? 0.5, 0.5))),
+                exciter: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.exciter ?? 0, 0))),
+                exciterFreq: Math.max(2000, Math.min(12000, clampNumber(rawClip.audioFilter.exciterFreq ?? 7500, 7500))),
+                exciterDrive: Math.max(0.1, Math.min(10, clampNumber(rawClip.audioFilter.exciterDrive ?? 8.5, 8.5))),
+                subBoost: Math.max(0, Math.min(100, clampNumber(rawClip.audioFilter.subBoost ?? 0, 0))),
+                subBoostCutoff: Math.max(20, Math.min(200, clampNumber(rawClip.audioFilter.subBoostCutoff ?? 100, 100))),
               },
             }
           : {}),
@@ -467,7 +620,57 @@ export async function parseProject(
           rawClip.transition.kind === 'slideLeft' ||
           rawClip.transition.kind === 'slideRight' ||
           rawClip.transition.kind === 'slideUp' ||
-          rawClip.transition.kind === 'slideDown')
+          rawClip.transition.kind === 'slideDown' ||
+          rawClip.transition.kind === 'wipeLeft' ||
+          rawClip.transition.kind === 'wipeRight' ||
+          rawClip.transition.kind === 'wipeUp' ||
+          rawClip.transition.kind === 'wipeDown' ||
+          rawClip.transition.kind === 'circleCrop' ||
+          rawClip.transition.kind === 'circleOpen' ||
+          rawClip.transition.kind === 'circleClose' ||
+          rawClip.transition.kind === 'zoomIn' ||
+          rawClip.transition.kind === 'pixelize' ||
+          rawClip.transition.kind === 'blurTransition' ||
+          rawClip.transition.kind === 'diagTL' ||
+          rawClip.transition.kind === 'diagBR' ||
+          rawClip.transition.kind === 'smoothLeft' ||
+          rawClip.transition.kind === 'smoothRight' ||
+          rawClip.transition.kind === 'smoothUp' ||
+          rawClip.transition.kind === 'smoothDown' ||
+          rawClip.transition.kind === 'rectCrop' ||
+          rawClip.transition.kind === 'distance' ||
+          rawClip.transition.kind === 'radial' ||
+          rawClip.transition.kind === 'vertOpen' ||
+          rawClip.transition.kind === 'vertClose' ||
+          rawClip.transition.kind === 'horzOpen' ||
+          rawClip.transition.kind === 'horzClose' ||
+          rawClip.transition.kind === 'wipeTL' ||
+          rawClip.transition.kind === 'wipeTR' ||
+          rawClip.transition.kind === 'wipeBL' ||
+          rawClip.transition.kind === 'wipeBR' ||
+          rawClip.transition.kind === 'diagTR' ||
+          rawClip.transition.kind === 'diagBL' ||
+          rawClip.transition.kind === 'hlSlice' ||
+          rawClip.transition.kind === 'hrSlice' ||
+          rawClip.transition.kind === 'vuSlice' ||
+          rawClip.transition.kind === 'vdSlice' ||
+          rawClip.transition.kind === 'squeezeH' ||
+          rawClip.transition.kind === 'squeezeV' ||
+          rawClip.transition.kind === 'coverLeft' ||
+          rawClip.transition.kind === 'coverRight' ||
+          rawClip.transition.kind === 'coverUp' ||
+          rawClip.transition.kind === 'coverDown' ||
+          rawClip.transition.kind === 'revealLeft' ||
+          rawClip.transition.kind === 'revealRight' ||
+          rawClip.transition.kind === 'revealUp' ||
+          rawClip.transition.kind === 'revealDown' ||
+          rawClip.transition.kind === 'hlWind' ||
+          rawClip.transition.kind === 'hrWind' ||
+          rawClip.transition.kind === 'vuWind' ||
+          rawClip.transition.kind === 'vdWind' ||
+          rawClip.transition.kind === 'fadeGrays' ||
+          rawClip.transition.kind === 'fadeFast' ||
+          rawClip.transition.kind === 'fadeSlow')
           ? {
               transition: {
                 kind: rawClip.transition.kind,
@@ -478,6 +681,13 @@ export async function parseProject(
         ...(typeof rawClip.groupId === 'string' && rawClip.groupId
           ? { groupId: rawClip.groupId }
           : {}),
+        ...(typeof rawClip.linkId === 'string' && rawClip.linkId
+          ? { linkId: rawClip.linkId }
+          : {}),
+        ...(typeof rawClip.zIndex === 'number' && Number.isFinite(rawClip.zIndex)
+          ? { zIndex: rawClip.zIndex }
+          : {}),
+        ...(rawClip.blend && rawClip.blend !== 'normal' ? { blend: rawClip.blend } : {}),
         ...(resolved ? {} : { missing: true }),
       });
     }
@@ -546,15 +756,31 @@ function hashPath(path: string): string {
   return hash.toString(36);
 }
 
-/** 打开 `.okvideo`：只解析 project.json，需要素材时再解压到缓存 */
+/**
+ * 打开 `.okvideo`：只解析 project.json，需要素材时再解压到缓存。
+ *
+ * 原生环境交给 Rust 逐文件流式解压（内存恒定）；浏览器预览没有原生能力，
+ * 退回 JSZip，但仍然一个一个写，不并发解压整包。
+ */
 export async function openProject(archivePath: string): Promise<LoadedProject> {
+  const projectDir = dirName(archivePath);
+
+  if (isNative()) {
+    const result = await openProjectStream(archivePath);
+    const mediaRoot = result.mediaRoot;
+    const { project, missing } = await parseProject(result.json, {
+      projectDir,
+      mediaRoot,
+      exists: pathExists,
+    });
+    return { project, filePath: archivePath, packMedia: mediaRoot !== null, missing };
+  }
+
   const bytes = await readBinary(archivePath);
   const zip = await JSZip.loadAsync(bytes);
-
   const entry = zip.file(PROJECT_FILE_NAME);
   if (!entry) throw new Error('压缩包里没有 project.json，不是有效的 .okvideo 文件');
   const text = await entry.async('string');
-  const projectDir = archivePath.slice(0, Math.max(archivePath.lastIndexOf('/'), archivePath.lastIndexOf('\\')));
   const peek = JSON.parse(text) as { packMedia?: boolean };
   const packMedia = peek.packMedia === true;
 
@@ -574,16 +800,13 @@ export async function openProject(archivePath: string): Promise<LoadedProject> {
       mediaEntries.forEach((_relative, file) => {
         if (!file.dir) files.push(file);
       });
-      // writeFile 不会自动建目录，先把 media/ 建好
       await ensureDir(joinPath(target, MEDIA_DIR));
-      await Promise.all(
-        files.map(async (file) => {
-          const data = await file.async('uint8array');
-          const name = file.name.replace(`${MEDIA_DIR}/`, '');
-          // 与 project.json 里的内部路径保持一致：缓存目录下同样保留 media/ 前缀
-          await writeBinary(joinPath(joinPath(target, MEDIA_DIR), name), data);
-        }),
-      );
+      // 串行解压：并发会把整包素材同时放进 JS 堆
+      for (const file of files) {
+        const data = await file.async('uint8array');
+        const name = file.name.replace(`${MEDIA_DIR}/`, '');
+        await writeBinary(joinPath(joinPath(target, MEDIA_DIR), name), data);
+      }
     }
   }
 
@@ -596,53 +819,68 @@ export async function openProject(archivePath: string): Promise<LoadedProject> {
   return { project, filePath: archivePath, packMedia, missing };
 }
 
-/** 保存 `.okvideo`；packMedia=true 时把素材一并写进 media/ */
+/** 浏览器兜底：整包体积超过这个值时直接拒绝，避免把页面拖死 */
+const BROWSER_PACK_LIMIT = 512 * 1024 * 1024;
+
+/**
+ * 保存 `.okvideo`；packMedia=true 时把素材一并写进 media/。
+ *
+ * 原生环境走 Rust 流式写入：素材用 Stored（不压缩）逐文件复制，
+ * 内存只占一个 1 MB 缓冲区，3 GB 素材也不会把渲染进程撑爆。
+ */
 export async function saveProject(
   archivePath: string,
   project: Project,
   packMedia: boolean,
   onProgress?: (message: string) => void,
+  onFraction?: (fraction: number) => void,
 ): Promise<void> {
-  const projectDir = archivePath.slice(0, Math.max(archivePath.lastIndexOf('/'), archivePath.lastIndexOf('\\')));
-  const { json, mediaFiles } = serializeProject(project, projectDir, packMedia);
+  const projectDir = dirName(archivePath);
+  const { json, mediaEntries } = serializeProject(project, projectDir, packMedia);
 
+  if (isNative()) {
+    const total = mediaEntries.length;
+    let lastMessage = '';
+    const unsubscribe = await listenSaveProgress((progress) => {
+      const fraction =
+        progress.totalBytes > 0 ? Math.min(1, progress.doneBytes / progress.totalBytes) : 1;
+      onFraction?.(fraction);
+      const message = `正在打包素材 ${Math.min(progress.doneFiles + 1, total)}/${total} · ${progress.name}`;
+      // 同一文件内的高频进度只在百分比变化时才刷新文案，避免提示条闪烁
+      if (message !== lastMessage) {
+        lastMessage = message;
+        onProgress?.(message);
+      }
+    });
+    try {
+      onProgress?.(total ? `正在打包 ${total} 个素材…` : '正在写入工程文件…');
+      await saveProjectStream(archivePath, json, mediaEntries);
+      onFraction?.(1);
+    } finally {
+      unsubscribe();
+    }
+    return;
+  }
+
+  // 浏览器预览兜底：没有原生能力时用 JSZip，但素材一律 Stored，
+  // 并且逐个体积检查——浏览器里本来就写不了几个 G。
   const zip = new JSZip();
   zip.file(PROJECT_FILE_NAME, json);
-
-  if (packMedia && mediaFiles.length) {
-    for (const file of mediaFiles) {
-      const fileName = file.split(/[\\/]/).pop() ?? 'media';
-      onProgress?.(`正在打包素材：${fileName}`);
-      try {
-        const data = await readBinary(file);
-        // 内部路径必须和 project.json 里写的一致（重名已加后缀）
-        const inner = findInnerPath(json, file) ?? `${MEDIA_DIR}/${fileName}`;
-        zip.file(inner, data);
-      } catch {
-        // 素材读不到就跳过，工程仍可保存（打开时按缺失处理）
+  if (packMedia && mediaEntries.length) {
+    let totalBytes = 0;
+    for (const entry of mediaEntries) {
+      const data = await readBinary(entry.absPath);
+      totalBytes += data.byteLength;
+      if (totalBytes > BROWSER_PACK_LIMIT) {
+        throw new Error('浏览器预览模式无法打包超过 512 MB 的素材，请使用桌面版');
       }
+      onProgress?.(`正在打包素材：${baseName(entry.absPath)}`);
+      zip.file(entry.innerPath, data, { compression: 'STORE' });
     }
   }
-
   onProgress?.('正在写入工程文件…');
-  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
   await writeBinary(archivePath, bytes);
-}
-
-/** 从已序列化的 json 里查回某个素材的内部路径 */
-function findInnerPath(json: string, absolutePath: string): string | null {
-  try {
-    const payload = JSON.parse(json) as SerializedProject;
-    for (const track of payload.tracks) {
-      for (const clip of track.clips) {
-        if (clip.absPath === absolutePath) return clip.path;
-        if (clip.path === absolutePath) return clip.path;
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 /** 素材库条目：纯色背景是内置资源，不走磁盘 */

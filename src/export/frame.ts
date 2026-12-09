@@ -4,13 +4,7 @@ import { useAppStore } from '@/store';
 import { isNative, pickSavePath } from '@/io/native';
 import { projectDuration } from '@/timeline/ops';
 import { exportStillFrame } from './exportMedia';
-
-function frameStamp(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
-  const minutes = Math.floor(total / 60);
-  const secs = total % 60;
-  return `${String(minutes).padStart(2, '0')}-${String(secs).padStart(2, '0')}`;
-}
+import { frameStamp } from './frameStamp';
 
 export async function exportCurrentFrame(): Promise<void> {
   const state = useAppStore.getState();
