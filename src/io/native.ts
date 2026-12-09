@@ -23,10 +23,9 @@ export function dirName(path: string): string {
   return index >= 0 ? path.slice(0, index) : '';
 }
 
-export function joinPath(dir: string, name: string): string {
-  if (!dir) return name;
-  const separator = dir.includes('\\') ? '\\' : '/';
-  return dir.endsWith(separator) ? `${dir}${name}` : `${dir}${separator}${name}`;
+export function joinPath(...parts: string[]): string {
+  const separator = parts.some((part) => part.includes('\\')) ? '\\' : '/';
+  return parts.filter(Boolean).join(separator);
 }
 
 export function stripExtension(name: string): string {

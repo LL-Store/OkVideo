@@ -408,13 +408,15 @@
   z-index: 500;
   min-width: 132px;
   max-width: 240px;
-  max-height: calc(100vh - 16px);
+  max-height: min(40vh, 340px, calc(100vh - 16px));
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 4px;
   border-radius: 5px;
   background: var(--panel);
   border: 1px solid var(--line-2);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  scrollbar-width: thin;
 }
 
 .junctionMenuTitle {

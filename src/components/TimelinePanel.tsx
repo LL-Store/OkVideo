@@ -58,9 +58,10 @@ function linkGroupColor(linkId: string): string {
 
 /** 右键菜单不超出视口：低轨道右键时向上翻，保证整张菜单可见 */
 function clampMenuPosition(x: number, y: number, width: number, height: number) {
+  const maxY = Math.max(8, window.innerHeight - Math.min(height, window.innerHeight - 16) - 8);
   return {
     x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
-    y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+    y: Math.max(8, Math.min(y, maxY)),
   };
 }
 
@@ -620,7 +621,7 @@ function Lane({ track, hits }: { track: Track; hits: Set<string> }) {
             event.stopPropagation();
             setMenu({
               kind: 'junction',
-              ...clampMenuPosition(event.clientX, event.clientY, 250, 430),
+              ...clampMenuPosition(event.clientX, event.clientY, 250, 340),
               clipId,
             });
           }}
@@ -751,6 +752,47 @@ function Lane({ track, hits }: { track: Track; hits: Set<string> }) {
           >
             在播放头处分割
           </button>
+          {(() => {
+            const target = track.clips.find((item) => item.id === menu.clipId);
+            if (!target) return null;
+            const ordered = [...track.clips].sort((a, b) => a.start - b.start);
+            const idx = ordered.findIndex((c) => c.id === target.id);
+            const prev = idx > 0 ? ordered[idx - 1] : undefined;
+            const next = idx >= 0 && idx < ordered.length - 1 ? ordered[idx + 1] : undefined;
+            const selfDur = clipDuration(target);
+            // 对齐到前一个：开头贴上前一个素材结尾；前面没有素材时对齐到 0 点
+            const alignPrev = prev ? prev.start + clipDuration(prev) : 0;
+            // 对齐到后一个：结尾贴上下一个素材开头
+            const alignNext = next ? next.start - selfDur : null;
+            return (
+              <>
+                <button
+                  type="button"
+                  className={styles.junctionMenuItem}
+                  disabled={menu.locked}
+                  title={prev ? '开头对齐到上一个素材的结尾' : '前面没有其他素材，对齐到 0 点'}
+                  onClick={() => {
+                    useAppStore.getState().moveClipTo(target.id, alignPrev);
+                    setMenu(null);
+                  }}
+                >
+                  对齐到前一个
+                </button>
+                <button
+                  type="button"
+                  className={styles.junctionMenuItem}
+                  disabled={menu.locked || next == null || alignNext == null}
+                  title="结尾对齐到下一个素材的开头"
+                  onClick={() => {
+                    if (alignNext != null) useAppStore.getState().moveClipTo(target.id, alignNext);
+                    setMenu(null);
+                  }}
+                >
+                  对齐到后一个
+                </button>
+              </>
+            );
+          })()}
           {(() => {
             const target = track.clips.find((item) => item.id === menu.clipId);
             if (!target || target.kind === 'text' || target.kind === 'color') return null;
@@ -933,7 +975,7 @@ function TrackHeader({ track, index, total }: { track: Track; index: number; tot
         event.preventDefault();
         event.stopPropagation();
         useAppStore.getState().selectTrack(track.id);
-        setMenu(clampMenuPosition(event.clientX, event.clientY, 210, 360));
+        setMenu(clampMenuPosition(event.clientX, event.clientY, 210, 340));
       }}
     >
       <span className={styles.headerIcon}>

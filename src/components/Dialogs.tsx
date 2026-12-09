@@ -904,7 +904,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
                   setPlatform('none');
                 }}
               >
-                {[project.fps, 30, 25, 24]
+                {[project.fps, 24, 25, 30, 50, 60]
                   .filter((value, index, list) => list.indexOf(value) === index)
                   .map((value) => (
                     <option key={value} value={value}>
@@ -5877,15 +5877,17 @@ const SHORTCUTS: { keys: string; label: string }[] = [
   { keys: 'Ctrl+I', label: '导入媒体' },
   { keys: 'Ctrl+E', label: '导出' },
   { keys: 'Ctrl+Z', label: '撤销' },
-  { keys: 'Ctrl+Y', label: '重做' },
+  { keys: 'Ctrl+Y / Ctrl+Shift+Z', label: '重做' },
   { keys: 'Ctrl+K', label: '在播放头分割' },
   { keys: 'Ctrl+C / Ctrl+V', label: '复制 / 粘贴片段' },
   { keys: 'Ctrl+D', label: '再制片段' },
-  { keys: 'Delete', label: '删除选中片段' },
+  { keys: 'Delete / Backspace', label: '删除选中片段' },
   { keys: 'Shift+Delete', label: '波纹删除（补齐空隙）' },
   { keys: 'M', label: '在播放头添加标记' },
   { keys: 'Space', label: '播放 / 暂停' },
   { keys: '← / →', label: '前后一帧' },
+  { keys: 'Home', label: '回到开头' },
+  { keys: 'End', label: '跳到结尾' },
   { keys: 'Ctrl+= / Ctrl+-', label: '时间线放大 / 缩小' },
   { keys: 'Ctrl+Shift+F', label: '时间线适配窗口' },
   { keys: 'T', label: '插入字幕片段' },
@@ -6230,8 +6232,8 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           </span>
         </div>
         <p className={styles.aboutDesc}>
-          多轨道视频编辑器：视频轨、叠加轨（画中画）、字幕轨、音频轨，支持切割、复制、删除、
-          拉伸与吸附。工程文件 `.okvideo` 是 zip 压缩包，可选择是否包含素材。
+          多轨道视频编辑器：视频轨、叠加轨（画中画）、字幕轨、音频轨，支持分割、复制、删除、
+          裁剪变速、转场与吸附。工程文件 `.okvideo` 是 zip 压缩包，可选择是否包含素材。
         </p>
         <div className={styles.aboutMeta}>
           <span className={styles.aboutMetaLabel}>项目地址</span>
