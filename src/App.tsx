@@ -1,12 +1,13 @@
 /**
- * 应用根组件：菜单 / 素材库 / 状态栏已接通，预览与时间线随后续提交补齐。
- * 主题跟随与原生集成统一收口在这里。
+ * 应用根组件：在菜单 / 素材库之外接入工具栏与多轨道时间线，预览仍为占位。
  */
 
 import { useEffect } from 'react';
 import styles from './App.module.css';
 import { MenuBar } from './components/MenuBar';
 import { MediaLibrary } from './components/MediaLibrary';
+import { OptionsBar } from './components/OptionsBar';
+import { TimelinePanel } from './components/TimelinePanel';
 import { StatusBar } from './components/StatusBar';
 import { Toast } from './components/Toast';
 import { applyTheme, useAppStore } from './store';
@@ -30,7 +31,6 @@ export function App() {
   useEffect(() => {
     let dispose: (() => void) | undefined;
     void (async () => {
-      // 先处理启动参数/双击工程，再检查自动保存，避免恢复弹框被新打开的工程挤掉
       dispose = await installNativeIntegration();
       checkAutosaveForRecovery();
     })();
@@ -52,7 +52,10 @@ export function App() {
         <MediaLibrary />
       </div>
 
+      <OptionsBar />
+      <TimelinePanel />
       <StatusBar />
+
       <Toast />
     </div>
   );

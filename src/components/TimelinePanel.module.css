@@ -1,0 +1,608 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  /* 时间线高度封顶：轨道再多也只在内部滚动，把空间留给预览 */
+  height: var(--timeline-height, clamp(220px, 36vh, 440px));
+  flex: none;
+  min-height: 0;
+  background: var(--timeline);
+  border-top: 1px solid var(--line);
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.panelTitle {
+  font-size: var(--fz-sm);
+  color: var(--text-2);
+  letter-spacing: 0.5px;
+}
+
+.panelMeta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.timecode {
+  font-family: var(--mono);
+  font-size: var(--fz-sm);
+  color: var(--text-strong);
+}
+
+.panelDuration {
+  font-family: var(--mono);
+  font-size: var(--fz-xs);
+  color: var(--text-3);
+}
+
+.panelTools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 3px;
+  color: var(--text-2);
+}
+
+.tool:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  background: var(--panel-2);
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
+.toggleOn {
+  background: var(--active);
+  color: var(--text-strong);
+}
+
+.zoomLabel {
+  min-width: 56px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: var(--fz-xs);
+  color: var(--text-3);
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.headerCol {
+  position: relative;
+  width: var(--track-header-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--lane-header);
+  border-right: 1px solid var(--line);
+  z-index: 10;
+}
+
+.rulerSpacer {
+  height: var(--ruler-h);
+  flex: none;
+  background: var(--ruler);
+  border-bottom: 1px solid var(--line);
+}
+
+.headerScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  transition: transform 0.03s linear;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--lane-h);
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  font-size: var(--fz-xs);
+  color: var(--text-2);
+}
+
+.header:hover {
+  background: var(--hover);
+}
+
+.headerActive {
+  background: var(--lane-header-active);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.headerIcon {
+  color: var(--text-3);
+  display: inline-flex;
+}
+
+.headerName {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.headerActions {
+  display: flex;
+  gap: 1px;
+  opacity: 0.7;
+}
+
+.headerActions:hover {
+  opacity: 1;
+}
+
+.headerButton {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 2px;
+  color: var(--text-3);
+}
+
+.headerButton:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.addTrackWrap {
+  position: relative;
+  padding: 5px 6px;
+  border-top: 1px solid var(--line);
+}
+
+.addTrack {
+  width: 100%;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 3px;
+  background: var(--button);
+  color: var(--text-2);
+  font-size: var(--fz-xs);
+}
+
+.addTrack:hover {
+  background: var(--button-hover);
+  color: var(--text);
+}
+
+.addMenu {
+  position: absolute;
+  left: 6px;
+  bottom: 30px;
+  z-index: 30;
+  min-width: 140px;
+  padding: 4px;
+  background: var(--menu);
+  border: 1px solid var(--menu-border);
+  border-radius: 4px;
+  box-shadow: var(--shadow-pop);
+}
+
+.addMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 3px;
+  font-size: var(--fz-xs);
+  color: var(--text);
+  text-align: left;
+}
+
+.addMenuItem:hover {
+  background: var(--active);
+  color: var(--text-strong);
+}
+
+.scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background: var(--timeline);
+}
+
+.canvas {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+  padding-bottom: 8px;
+}
+
+.ruler {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  height: var(--ruler-h);
+  background: var(--ruler);
+  border-bottom: 1px solid var(--line);
+  cursor: ew-resize;
+}
+
+.tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--ruler-tick);
+  opacity: 0.55;
+}
+
+.tickLabel {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ruler-text);
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.marker {
+  position: absolute;
+  bottom: -1px;
+  z-index: 6;
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 0;
+  cursor: pointer;
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.45));
+  transform: translateX(-1px);
+}
+
+.marker:hover {
+  transform: translate(-1px, -1px);
+}
+
+.lane {
+  position: relative;
+  height: var(--lane-h);
+  border-bottom: 1px solid var(--line);
+  background: var(--lane);
+}
+
+.laneAudio {
+  background: var(--lane-alt);
+}
+
+.laneSelected {
+  box-shadow: inset 0 0 0 1px rgba(45, 140, 235, 0.25);
+}
+
+.laneDisabled {
+  opacity: 0.55;
+}
+
+.laneDragOver {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--panel-h);
+}
+
+/* 拼接点：平时是一条很轻的分隔，悬停 / 右键时给出明确落点 */
+.junction {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 12px;
+  margin-left: -6px;
+  z-index: 4;
+  border-radius: 2px;
+  cursor: context-menu;
+}
+
+.junction::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 22%;
+  bottom: 22%;
+  width: 2px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background 0.12s ease;
+}
+
+.junction:hover::before {
+  background: var(--accent);
+}
+
+.junctionActive::before {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+/* 已设置转场的拼接点用一个菱形标记 */
+.junctionActive {
+  background: radial-gradient(circle at 50% 50%, var(--accent) 0 3px, transparent 3.5px);
+}
+
+.junctionMenu {
+  position: fixed;
+  z-index: 500;
+  min-width: 132px;
+  max-width: 240px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+.junctionMenuTitle {
+  padding: 5px 8px 6px;
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.junctionMenuItem {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 3px;
+  text-align: left;
+  color: var(--text);
+  font-size: var(--fz-sm);
+}
+
+.junctionMenuItem:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.junctionMenuItemActive {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text-strong);
+}
+
+.junctionMenuItem:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.junctionMenuRemove {
+  color: var(--text-2);
+}
+
+.junctionMenuDurations {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px 6px 6px;
+}
+
+.junctionMenuDuration {
+  padding: 4px 0;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: var(--fz-xs);
+  text-align: center;
+}
+
+.junctionMenuDuration:hover {
+  border-color: var(--accent);
+  color: var(--text-strong);
+}
+
+.junctionMenuDurationActive {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.junctionMenuItem:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.junctionMenuItem:disabled:hover {
+  background: transparent;
+  color: var(--text);
+}
+
+.menuDivider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.menuHint {
+  padding: 4px 8px 2px;
+  color: var(--text-3);
+  font-size: var(--fz-xs);
+}
+
+.clip {
+  position: absolute;
+  top: 4px;
+  height: calc(var(--lane-h) - 10px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--clip-video-edge);
+  background: var(--clip-video);
+  color: var(--clip-text-on);
+  font-size: var(--fz-xs);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.clip:active {
+  cursor: grabbing;
+}
+
+.clipVideo {
+  border-color: var(--clip-video-edge);
+  background: var(--clip-video);
+}
+
+.clipOverlay {
+  border-color: var(--clip-overlay-edge);
+  background: var(--clip-overlay);
+}
+
+.clipSubtitle {
+  border-color: var(--clip-subtitle-edge);
+  background: var(--clip-subtitle);
+}
+
+.clipAudio {
+  border-color: var(--clip-audio-edge);
+  background: var(--clip-audio);
+}
+
+.clipSelected {
+  outline: 2px solid var(--clip-selected);
+  outline-offset: -1px;
+}
+
+/* 已编组：左上角加一条组标识，选中时仍保留选中描边 */
+.clipGrouped::before {
+  content: '组';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 2;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 9px;
+  line-height: 13px;
+  pointer-events: none;
+}
+
+.clipLocked {
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+.clipMissing {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--clip-missing),
+    var(--clip-missing) 6px,
+    rgba(0, 0, 0, 0.25) 6px,
+    rgba(0, 0, 0, 0.25) 12px
+  );
+}
+
+.clipLabel {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fz-xs);
+}
+
+.clipTime {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  opacity: 0.75;
+}
+
+.handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  opacity: 0;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.clip:hover .handle,
+.clipSelected .handle {
+  opacity: 0.55;
+}
+
+.handleLeft {
+  left: 0;
+}
+
+.handleRight {
+  right: 0;
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--playhead);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.playheadHead {
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 11px;
+  height: 11px;
+  background: var(--playhead);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.waveform {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: 2px;
+  width: auto !important;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--text) 42%, transparent);
+  opacity: 0.9;
+}
